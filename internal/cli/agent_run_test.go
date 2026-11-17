@@ -9,13 +9,27 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/docker-secret-operator/dso/internal/agent"
+	"github.com/docker-secret-operator/dso/internal/providers"
+	"github.com/docker-secret-operator/dso/internal/watcher"
+	"github.com/docker-secret-operator/dso/pkg/config"
+	"github.com/docker/docker/client"
+	"go.uber.org/zap"
 )
 
 // agentTestEnv gives the agent a synthetic config and a Docker endpoint that
-// cannot exist, so nothing real is contacted.
+// cannot exist, so nothing real is contacted. The trigger engine's state and
+// lock directories live under the test directory instead of /var/lib/dso,
+// which an unprivileged CI runner cannot create.
 func agentTestEnv(t *testing.T) (cfgPath, dir string) {
 	t.Helper()
 	dir = t.TempDir()
+	orig := newTriggerEngine
+	t.Cleanup(func() { newTriggerEngine = orig })
+	newTriggerEngine = func(cache *agent.SecretCache, sm *providers.SecretStoreManager, rw *watcher.ReloaderController, logger *zap.Logger, cfg *config.Config, cli *client.Client) (*agent.TriggerEngine, error) {
+		return agent.NewTriggerEngineWithDirs(cache, sm, rw, logger, cfg, cli, filepath.Join(dir, "state"), filepath.Join(dir, "locks"))
+	}
 	t.Setenv("HOME", dir)
 	t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(dir, "no-docker.sock"))
 	t.Chdir(dir) // config paths outside DSO dirs must be relative

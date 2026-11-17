@@ -57,6 +57,11 @@ func performPreflightChecks(ctx context.Context, logger *zap.Logger,
 	return nil
 }
 
+// newTriggerEngine builds the agent's trigger engine with the production
+// /var/lib/dso state and lock directories. Tests replace it so running the
+// agent command never needs (or writes to) those host directories.
+var newTriggerEngine = agent.NewTriggerEngine
+
 func NewAgentCmd() *cobra.Command {
 	var socketPath string
 	var driverSocket string
@@ -150,7 +155,7 @@ func NewAgentCmd() *cobra.Command {
 			onFail = append(onFail, func() { _ = proxyManager.Stop(10 * time.Second) })
 
 			// Initialize Trigger Engine (owns the rotation journal).
-			trigger, err := agent.NewTriggerEngine(cache, storeManager, reloader, logger, cfg, dockerCli)
+			trigger, err := newTriggerEngine(cache, storeManager, reloader, logger, cfg, dockerCli)
 			if err != nil {
 				return fail("failed to initialize trigger engine", err)
 			}
