@@ -25,6 +25,19 @@ func TestNewRootCmd(t *testing.T) {
 func TestResolveConfig(t *testing.T) {
 	t.Cleanup(func() { CfgFile = ""; cfgFileExplicit = false })
 
+	// Isolate the two candidates this test does not control: ./dso.yaml and
+	// ~/.dso/dso.yaml. Other packages' tests running on the same host can
+	// leave a real ~/.dso/dso.yaml behind, which ResolveConfig rightly picks.
+	t.Setenv("HOME", t.TempDir())
+	origWd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("failed to get working directory: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWd) })
+	if err := os.Chdir(t.TempDir()); err != nil {
+		t.Fatalf("failed to chdir to temp dir: %v", err)
+	}
+
 	// Simple test, assumes dso.yaml is default
 	CfgFile = ""
 	cfgFileExplicit = false
