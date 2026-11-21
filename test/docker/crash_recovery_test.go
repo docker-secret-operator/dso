@@ -80,6 +80,8 @@ func runMatrixCase(t *testing.T, sess *dockerguard.Session, arts crashArtifacts,
 	began := time.Now()
 	p := cs.Point
 	cr := harness.CaseReport{ID: cs.ID(), Strategy: cs.Strategy, Point: p.Name, Scenario: p.Scenario}
+	// Registered first so it runs LAST: after Duration is set and every field is final.
+	defer func() { saveCaseEvidence(t, cr) }()
 	defer func() { cr.Duration = time.Since(began) }()
 
 	c := newCrashCase(t, sess, arts, cs.Strategy, p.Scenario)
@@ -114,6 +116,7 @@ func runMatrixCase(t *testing.T, sess *dockerguard.Session, arts crashArtifacts,
 	cr.FaultFired, cr.FaultPID, cr.AgentExit, cr.PIDVerified = true, a1.proc.PID(), info.String(), verified
 
 	crash := c.snapshot(false)
+	cr.CrashLayout = harness.LayoutOf(crash, c.service)
 	if r, ok := crash.RecordFor(c.service); ok {
 		cr.CrashJournal = r.Transition + "/" + r.Status
 	}
@@ -144,6 +147,7 @@ func runMatrixCase(t *testing.T, sess *dockerguard.Session, arts crashArtifacts,
 	marks.AgentReady = c.waitReady(last)
 	time.Sleep(6 * time.Second) // let proxy re-registration / event handling settle while traffic runs
 	final := c.snapshot(true)
+	cr.FinalLayout = harness.LayoutOf(final, c.service)
 	if r, ok := final.RecordFor(c.service); ok {
 		cr.FinalStatus = r.Status
 		cr.FinalOutcome = r.Transition
@@ -169,13 +173,23 @@ func runMatrixCase(t *testing.T, sess *dockerguard.Session, arts crashArtifacts,
 	c.waitReady(again)
 	time.Sleep(2 * time.Second)
 	second := c.snapshot(false)
+	cr.SecondLayout = harness.LayoutOf(second, c.service)
 	c.stopGracefully(again)
 
-	vs := harness.CheckRecovery(c.world(), p, crash, final)
+	// The armed point must have fired at the boundary it names (observed at the crash,
+	// before recovery): a point that fires early or late would test a different window.
+	vs := harness.CheckCrashBoundary(c.world(), p, crash)
+	vs = append(vs, harness.CheckRecovery(c.world(), p, crash, final)...)
+	vs = append(vs, harness.CheckManualRecovery(c.world(), p, crash, final)...)
 	if c.strategy == harness.Signal {
 		vs = append(vs, harness.CheckSignal(c.world(), crash, final, ev)...)
 	}
-	vs = append(vs, harness.CheckSecondPass(final, second)...)
+	secondVs := harness.CheckSecondPass(final, second)
+	vs = append(vs, secondVs...)
+	cr.SecondPass = "unchanged"
+	if len(secondVs) > 0 {
+		cr.SecondPass = "CHANGED: " + harness.FormatViolations(secondVs)
+	}
 	cr.Violations = vs
 
 	findings := c.leakScan()

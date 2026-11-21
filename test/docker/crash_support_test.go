@@ -359,7 +359,7 @@ func (c *crashCase) snapshot(withRouting bool) harness.Snapshot {
 		if err != nil {
 			continue // vanished between list and inspect
 		}
-		v := harness.CView{ID: x.ID, Name: name, Running: in.State != nil && in.State.Running, Owner: x.Labels["dso.owner"]}
+		v := harness.CView{ID: x.ID, Name: name, Running: in.State != nil && in.State.Running, Owner: x.Labels["dso.owner"], RotationID: x.Labels["dso.rotation.id"]}
 		if in.State != nil && in.State.Health != nil {
 			v.Health = in.State.Health.Status
 		}
@@ -412,6 +412,7 @@ func (c *crashCase) startAgent(point string, nth int) *crashAgent {
 		"DSO_FAULT_PLUGIN_DIR":     c.arts.pluginDir,
 		"DSO_FAULT_STATE_DIR":      c.root.State,
 		"DSO_FAULT_LOCK_DIR":       c.root.Lock,
+		"DSO_FAULT_LEDGER_DIR":     c.root.Ledger,
 		"DSO_AUTH_TOKEN":           "at-" + randHex(16),
 	}
 	env, err := harness.SanitizedEnv(os.Environ(), c.sess.Config.Host, extra)
@@ -444,9 +445,32 @@ func (c *crashCase) startAgent(point string, nth int) *crashAgent {
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("--- agent #%d log tail (on failure) ---\n%s", a.n, logTail(a.log, 40))
+			saveFailureEvidence(t, a, c.root)
 		}
 	})
 	return a
+}
+
+// saveFailureEvidence copies the failed run's COMPLETE agent log (a 40-line tail is not
+// enough to attribute a container removal to a code path) and the rotation journal into
+// $DSO_IT_ARTIFACTS/crash/<test>/, which the CI job uploads. Secret sentinels are
+// redacted; the journal holds identifiers and transitions only. Best effort: evidence
+// collection never changes a test's outcome.
+func saveFailureEvidence(t *testing.T, a *crashAgent, root harness.Root) {
+	dir := evidenceDir()
+	if dir == "" {
+		return
+	}
+	out := filepath.Join(dir, "crash", strings.NewReplacer("/", "_", "#", "_").Replace(t.Name()))
+	if err := os.MkdirAll(out, 0o750); err != nil {
+		return
+	}
+	if b, err := os.ReadFile(a.log); err == nil { // #nosec G304 -- harness-owned log
+		_ = os.WriteFile(filepath.Join(out, fmt.Sprintf("agent-%d.log", a.n)), []byte(strings.ReplaceAll(string(b), sentinel, "<redacted>")), 0o600)
+	}
+	if b, err := os.ReadFile(filepath.Join(root.State, "rotations.json")); err == nil { // #nosec G304 -- harness-owned journal
+		_ = os.WriteFile(filepath.Join(out, "rotations.json"), b, 0o600)
+	}
 }
 
 func logContains(path, sub string) bool {
@@ -597,4 +621,42 @@ func (c *crashCase) leakScan() []harness.Finding {
 		c.t.Errorf("leak scan could not read everything (unscanned is not clean): %v", err)
 	}
 	return f
+}
+
+// evidenceDir resolves $DSO_IT_ARTIFACTS to an absolute path (go test runs in the package
+// directory, the script's value is repo-root relative); "" when unset or unresolvable.
+func evidenceDir() string {
+	dir := os.Getenv("DSO_IT_ARTIFACTS")
+	if dir == "" || filepath.IsAbs(dir) {
+		return dir
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	for r := wd; ; r = filepath.Dir(r) {
+		if _, err := os.Stat(filepath.Join(r, "go.mod")); err == nil {
+			return filepath.Join(r, dir)
+		}
+		if filepath.Dir(r) == r {
+			return ""
+		}
+	}
+}
+
+// saveCaseEvidence persists one matrix case's report the moment the case is final
+// (harness.WriteCaseReport: atomic, plus an index line), so a go test timeout cannot erase
+// the cases that had already completed. Best effort: it logs, never fails the case.
+func saveCaseEvidence(t *testing.T, cr harness.CaseReport) {
+	t.Helper()
+	// Always: the case report as one line in the test output, which the job log keeps even
+	// when the run passes (no artifact is uploaded then).
+	t.Log(harness.CaseLogLine(cr))
+	dir := evidenceDir()
+	if dir == "" {
+		return
+	}
+	if err := harness.WriteCaseReport(filepath.Join(dir, "crash-report"), cr); err != nil {
+		t.Logf("could not save the case report: %v", err)
+	}
 }
