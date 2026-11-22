@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strconv"
@@ -1069,7 +1070,9 @@ func TestLedgerBridge_TW4_PreReadyCrash_RealRecovery(t *testing.T) {
 			if !r.v.NeedsRotation(lbKey).Rotate() || !r.blocked() || r.wouldDispatch() {
 				t.Fatal("the ledger may want the rotation but the guard blocks it while critical_error")
 			}
-			_ = r.st.MarkRecoveredRecord(r.record(n21RID)) // the operator resolves the record
+			// S4a E-3 (A-06a): the public writer refuses a critical_error record; the
+			// operator's resolution goes through the verified path (helper asserts both).
+			resolveCriticalAsOperator(t, r.st, r.record(n21RID)) // the operator resolves the record
 			if !r.wouldDispatch() {
 				t.Fatal("after resolution exactly one rotation")
 			}
@@ -1131,7 +1134,33 @@ func TestLedgerBridge_TW5_AfterReadyBeforeCommit_RealRecovery(t *testing.T) {
 				if r.wouldDispatch() {
 					t.Fatal("blocked while unresolved")
 				}
-				_ = r.st.MarkRecoveredRecord(r.record(n21RID)) // operator
+				// E-9: the public writer now refuses to resolve a live
+				// critical_error record (A-06a). An unprivileged "operator"
+				// call through MarkRecoveredRecord must be refused, and the
+				// record must stay exactly as it was -- no state transition,
+				// no persistence mutation. This is a permanent, correct
+				// refusal, not a transient one: only the private recovery
+				// path (markRecoveredByRecovery, exercised elsewhere, e.g.
+				// E-3 through E-8) may lift it, and that path is out of
+				// scope for this test. The branch therefore ends here for
+				// the critical_error case rather than asserting the
+				// now-unauthorized "one extra rotation" dispatch below.
+				before := r.record(n21RID)
+				err := r.st.MarkRecoveredRecord(before)
+				if !errors.Is(err, ErrCriticalNotRecoverable) {
+					t.Fatalf("MarkRecoveredRecord over a live critical_error record: got err=%v, want ErrCriticalNotRecoverable", err)
+				}
+				after := r.record(n21RID)
+				if after.Status != "critical_error" {
+					t.Fatalf("status changed after a refused write: got %s, want critical_error", after.Status)
+				}
+				if !reflect.DeepEqual(before, after) {
+					t.Fatalf("record was mutated by a refused write:\nbefore: %+v\nafter:  %+v", before, after)
+				}
+				if r.wouldDispatch() {
+					t.Fatal("still blocked after the refused write")
+				}
+				return
 			}
 			if !r.wouldDispatch() {
 				t.Fatal("one extra rotation is allowed and none is skipped")
@@ -2556,9 +2585,8 @@ func TestConvergence_V3Blocked_GuardNotBypassedThenConverges(t *testing.T) {
 	if e := h.entry("app"); !appliedIs(e, h.ver("two")) || len(h.runs()) != 1 {
 		t.Fatalf("Applied advanced past an unresolved operation: %+v", e)
 	}
-	if err := h.te.StateTracker.MarkRecoveredRecord(JournalRecordByID(h.te.StateTracker, "rot-crit")); err != nil {
-		t.Fatal(err)
-	}
+	// S4a E-4 (A-06a): operator resolution of the critical_error record (see helper).
+	resolveCriticalAsOperator(t, h.te.StateTracker, JournalRecordByID(h.te.StateTracker, "rot-crit"))
 	if d := h.decide("three"); d != RotationDispatched {
 		t.Fatalf("after the operator: %s", d)
 	}
@@ -2592,9 +2620,8 @@ func TestConvergence_AgentRestart_V3ObservedNotApplied_DispatchesOnFirstPoll(t *
 				n19BlockService(t, h, "rot-crit", "app")
 				h.decide("three")
 				h.waitCalls(2)
-				if err := h.te.StateTracker.MarkRecoveredRecord(JournalRecordByID(h.te.StateTracker, "rot-crit")); err != nil {
-					t.Fatal(err)
-				}
+				// S4a E-5 (A-06a): operator resolution of the critical_error record.
+				resolveCriticalAsOperator(t, h.te.StateTracker, JournalRecordByID(h.te.StateTracker, "rot-crit"))
 			}
 			h.waitIdle()
 			h.stop()
@@ -2618,9 +2645,8 @@ func TestConvergence_AgentRestart_V3ObservedNotApplied_DispatchesOnFirstPoll(t *
 				}
 				for _, r := range h.te.StateTracker.snapshotRecords() {
 					if r.Status == "critical_error" {
-						if err := h.te.StateTracker.MarkRecoveredRecord(JournalRecordByID(h.te.StateTracker, r.RotationID)); err != nil {
-							t.Fatal(err)
-						}
+						// S4a E-6 (A-06a): operator resolution of the critical_error record.
+						resolveCriticalAsOperator(t, h.te.StateTracker, JournalRecordByID(h.te.StateTracker, r.RotationID))
 					}
 				}
 			}
@@ -2659,9 +2685,8 @@ func TestConvergence_MultiReplica_PartialRedeliveryNeverReportsApplied(t *testin
 			t.Fatalf("a replica is reported as V3 applied by a re-delivery: %+v", r)
 		}
 	}
-	if err := h.te.StateTracker.MarkRecoveredRecord(JournalRecordByID(h.te.StateTracker, "rot-crit")); err != nil {
-		t.Fatal(err)
-	}
+	// S4a E-7 (A-06a): operator resolution of the critical_error record.
+	resolveCriticalAsOperator(t, h.te.StateTracker, JournalRecordByID(h.te.StateTracker, "rot-crit"))
 	if d := h.decide("three"); d != RotationDispatched {
 		t.Fatalf("later eligible poll: %s", d)
 	}

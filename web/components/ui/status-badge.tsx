@@ -37,7 +37,7 @@ function classify(status: string): StatusTone {
   return 'neutral'
 }
 
-interface StatusBadgeProps extends React.HTMLAttributes<HTMLDivElement> {
+interface StatusBadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
   status: string
   /** Override the automatic classification when the caller already knows the semantic tone. */
   tone?: StatusTone
@@ -52,7 +52,7 @@ function StatusBadge({ status, tone, className, ...props }: StatusBadgeProps) {
   const resolvedTone = tone ?? classify(status)
   const Icon = TONE_ICON[resolvedTone]
   return (
-    <Badge variant={TONE_BADGE_VARIANT[resolvedTone]} className={cn('capitalize', className)} {...props}>
+    <Badge variant={TONE_BADGE_VARIANT[resolvedTone]} className={cn('capitalize text-[11px] font-mono tracking-tight font-medium', className)} {...props}>
       <Icon className="h-3 w-3" strokeWidth={2} />
       {status}
     </Badge>

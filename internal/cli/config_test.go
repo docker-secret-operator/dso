@@ -40,10 +40,13 @@ func TestConfigCmd_Subcommands(t *testing.T) {
 }
 
 func TestValidateConfigFile_ValidConfig(t *testing.T) {
+	t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(t.TempDir(), "no-docker.sock"))
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config.yaml")
 
-	// Create valid config
+	// Valid under the agent's schema (config validate now shares it). The
+	// previous fixture used `agent.cache` as a map and provider-level
+	// `path`/`enabled`, which the agent loader cannot decode.
 	validConfig := `version: v1alpha1
 
 runtime:
@@ -53,13 +56,11 @@ runtime:
 providers:
   local:
     type: file
-    enabled: true
-    path: ~/.dso/vault
+    config:
+      path: /etc/dso/secrets
 
 agent:
-  cache:
-    ttl: 1h
-    max_size: 100Mi
+  cache: true
 `
 
 	err := os.WriteFile(configPath, []byte(validConfig), 0644)
@@ -98,7 +99,11 @@ runtime:
 	}
 }
 
+// version is optional: the agent never required it and every shipped example
+// omits it, so `config validate` no longer demands it (P0-3). A config that is
+// otherwise incomplete must still fail, for the real reason.
 func TestValidateConfigFile_MissingVersion(t *testing.T) {
+	t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(t.TempDir(), "no-docker.sock"))
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config.yaml")
 
@@ -113,10 +118,18 @@ func TestValidateConfigFile_MissingVersion(t *testing.T) {
 
 	err = validateConfigFile(configPath)
 	if err == nil {
-		t.Fatal("expected error for missing version")
+		t.Fatal("expected error for config without providers")
 	}
-	if !contains(err.Error(), "version") {
-		t.Fatalf("expected error about missing version, got: %v", err)
+	if contains(err.Error(), "version") || !contains(err.Error(), "at least one provider") {
+		t.Fatalf("expected the missing-provider error (not a version error), got: %v", err)
+	}
+
+	withProvider := missingVersion + "providers:\n  p:\n    type: env\n"
+	if err := os.WriteFile(configPath, []byte(withProvider), 0644); err != nil {
+		t.Fatalf("failed to write config: %v", err)
+	}
+	if err := validateConfigFile(configPath); err != nil {
+		t.Fatalf("config without version should be valid, got: %v", err)
 	}
 }
 

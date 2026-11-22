@@ -1041,6 +1041,10 @@ func (s *RESTServer) handleAudit(w http.ResponseWriter, r *http.Request) {
 		s.handleAuditStatus(w, r)
 		return
 	}
+	if r.URL.Path == "/api/audit/verify" {
+		s.handleAuditVerify(w, r)
+		return
+	}
 	limitStr := r.URL.Query().Get("limit")
 	limit := 200
 	if limitStr != "" {
@@ -1081,6 +1085,49 @@ func (s *RESTServer) handleAuditStatus(w http.ResponseWriter, _ *http.Request) {
 	}); err != nil {
 		s.Logger.Error("Failed to encode audit status", zap.Error(err))
 	}
+}
+
+// handleAuditVerify inspects the durable audit file and verifies its hash chain
+// using audit.ReadVerified(path). It is read-only and never modifies the file.
+func (s *RESTServer) handleAuditVerify(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+
+	path := audit.DurablePath()
+	if path == "" {
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status": "unavailable",
+			"reason": "Durable audit is not enabled",
+		})
+		return
+	}
+
+	recs, err := audit.ReadVerified(path)
+	if err != nil {
+		if errors.Is(err, audit.ErrChain) {
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"status": "integrity_failure",
+				"reason": err.Error(),
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status": "unavailable",
+			"reason": err.Error(),
+		})
+		return
+	}
+
+	count := len(recs)
+	var tipSeq uint64
+	if count > 0 {
+		tipSeq = recs[count-1].Seq
+	}
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":       "verified",
+		"record_count": count,
+		"tip_seq":      tipSeq,
+	})
 }
 
 // handleAuditExport streams the durable, hash-chained audit file as NDJSON after

@@ -3,38 +3,38 @@
 @tailwind utilities;
 
 /* ============================================================================
-   DSO Design System — real brand identity (mint/teal accent on near-black)
-   Source of truth: docker-secret-operator marketing site globals.css
+   DSO Design System — near-black surfaces with an indigo-to-teal brand accent.
    ============================================================================ */
 
 @layer base {
   :root {
-    --background: 216 33.3% 2.9%;      /* #05070A */
-    --foreground: 210 40% 98%;         /* #F8FAFC */
-    --card: 212.3 37.1% 6.9%;          /* #0B1118 (surface) */
-    --card-foreground: 210 40% 98%;
-    --popover: 212.7 40.7% 5.3%;       /* #080D13 (surface2) */
-    --popover-foreground: 210 40% 98%;
-    --primary: 170.1 100% 45.1%;       /* #00E6C0 mint accent */
-    --primary-foreground: 216 33.3% 2.9%;
-    --secondary: 212.7 40.7% 5.3%;     /* #080D13 (surface2) */
-    --secondary-foreground: 215 20.2% 65.1%;
-    --muted: 220.9 39.3% 11%;          /* #111827 (surface-hover) */
-    --muted-foreground: 215 20.2% 65.1%; /* #94A3B8 */
-    --accent: 220.9 39.3% 11%;         /* #111827 (surface-hover) */
-    --accent-foreground: 210 40% 98%;
-    --accent-secondary: 246.3 89.5% 66.5%; /* #6D5DF6 purple, used sparingly */
-    --accent-secondary-foreground: 210 40% 98%;
-    --destructive: 0 72% 51%;
+    --background: 240 8% 3%;            /* #08090D near black */
+    --foreground: 210 20% 98%;          /* #F8FAFC crisp off-white */
+    --card: 240 7% 7%;                  /* #11121A elevated surface */
+    --card-foreground: 210 20% 98%;
+    --popover: 240 8% 5%;               /* #0C0C0E dropdown / popover surface */
+    --popover-foreground: 210 20% 98%;
+    --primary: 244 100% 71%;            /* #756BFF indigo brand accent */
+    --primary-foreground: 240 8% 3%;
+    --secondary: 240 5% 12%;            /* #1D1D20 subtle secondary element */
+    --secondary-foreground: 215 20% 75%;
+    --muted: 240 5% 10%;                /* #19191C muted container */
+    --muted-foreground: 215 16% 58%;    /* #8896AB secondary label */
+    --accent: 240 5% 15%;               /* #252528 hover state */
+    --accent-foreground: 210 20% 98%;
+    --accent-secondary: 168 100% 44%;   /* #00DDB2 teal brand accent */
+    --accent-secondary-foreground: 210 20% 98%;
+    --destructive: 0 84% 60%;           /* #EF4444 red */
     --destructive-foreground: 0 0% 100%;
-    --border: 0 0% 100% / 0.08;
-    --input: 212.7 40.7% 5.3%;
-    --ring: 170.1 100% 45.1%;
+    --border: 240 5% 16%;               /* #27272A clean dark border */
+    --input: 240 5% 10%;                /* #19191C input background */
+    --ring: 244 100% 71%;               /* indigo focus ring */
     --radius: 0.5rem;
 
-    /* Literal (non-HSL-component) brand values, used directly as rgba fills */
-    --accent-dim: rgba(0, 230, 192, 0.1);
-    --border-soft: rgba(255, 255, 255, 0.04);
+    /* Subtle glows & tinted glass */
+    --accent-dim: rgba(117, 107, 255, 0.1);
+    --border-soft: rgba(255, 255, 255, 0.06);
+    --glass-bg: rgba(17, 18, 26, 0.78);
   }
 }
 
@@ -52,29 +52,34 @@
 
   body {
     @apply bg-background text-foreground;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    background-image:
+      radial-gradient(ellipse 75% 45% at 50% -20%, rgba(117, 107, 255, 0.07), transparent),
+      radial-gradient(circle at 100% 0%, rgba(0, 221, 178, 0.035), transparent 30%);
+    background-attachment: fixed;
   }
 
   ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 5px;
+    height: 5px;
   }
   ::-webkit-scrollbar-track {
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
     background: rgba(255, 255, 255, 0.12);
-    border-radius: 3px;
+    border-radius: 9999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(255, 255, 255, 0.2);
+    background: rgba(255, 255, 255, 0.22);
   }
 
   :focus-visible {
-    @apply outline-none ring-2 ring-[#00E6C0] ring-offset-2 ring-offset-[#05070A];
+    @apply outline-none ring-2 ring-primary/80 ring-offset-2 ring-offset-background;
   }
 
   ::selection {
-    background: rgba(0, 230, 192, 0.25);
+    background: rgba(117, 107, 255, 0.32);
     color: #f8fafc;
   }
 }

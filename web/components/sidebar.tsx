@@ -102,25 +102,28 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
 
       <aside
         className={cn(
-          'fixed inset-y-0 left-0 z-50 flex h-screen w-60 flex-shrink-0 -translate-x-full flex-col border-r border-border bg-card transition-transform duration-200 ease-out',
+          'fixed inset-y-0 left-0 z-50 flex h-screen w-64 flex-shrink-0 -translate-x-full flex-col border-r border-border/80 bg-card/95 backdrop-blur-md transition-transform duration-200 ease-out',
           'lg:static lg:z-auto lg:translate-x-0',
           open && 'translate-x-0'
         )}
       >
-        <div className="flex items-center gap-3 border-b border-border p-6">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent-dim text-primary">
+        <div className="flex items-center gap-3 border-b border-border/80 px-5 py-4">
+          <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-primary/20 bg-primary/10 text-primary shadow-sm shadow-primary/10">
             <Logo className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="text-sm font-semibold text-foreground">DSO</h1>
-            <p className="text-xs text-muted-foreground">Docker Secret Operator</p>
+            <div className="flex items-center gap-1.5">
+              <h1 className="text-sm font-semibold tracking-tight text-foreground">DSO</h1>
+              <span className="rounded bg-primary/10 px-1 py-0.2 text-[10px] font-mono font-medium text-primary">v3.6</span>
+            </div>
+            <p className="text-xs text-muted-foreground">Secret Operator</p>
           </div>
         </div>
 
-        <nav className="flex-1 space-y-5 overflow-y-auto p-4">
+        <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
           {navSections.map((section) => (
             <div key={section.label} className="space-y-1">
-              <p className="px-3 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/60">
+              <p className="px-3 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/50">
                 {section.label}
               </p>
               {section.items.map((item) => {
@@ -133,14 +136,14 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                     onClick={onClose}
                     aria-current={isActive ? 'page' : undefined}
                     className={cn(
-                      'flex items-center gap-2.5 rounded-md border-l-2 py-1.5 pl-[11px] pr-3 text-sm font-medium transition-colors',
+                      'group flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium transition-all duration-150',
                       isActive
-                        ? 'border-primary bg-accent-dim text-primary'
-                        : 'border-transparent text-muted-foreground hover:bg-accent hover:text-accent-foreground'
+                        ? 'bg-primary/10 text-primary font-semibold border-l-2 border-primary rounded-r-lg rounded-l-none pl-2.5 shadow-xs'
+                        : 'text-muted-foreground/90 hover:bg-secondary/70 hover:text-foreground'
                     )}
                   >
-                    <Icon className={cn('h-4 w-4', isActive ? 'text-primary' : 'text-muted-foreground/70')} />
-                    {item.name}
+                    <Icon className={cn('h-4 w-4 transition-colors', isActive ? 'text-primary' : 'text-muted-foreground/70 group-hover:text-foreground')} />
+                    <span>{item.name}</span>
                   </Link>
                 )
               })}
@@ -148,10 +151,10 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
           ))}
         </nav>
 
-        <div className="border-t border-border p-4">
+        <div className="border-t border-border/80 p-3">
           <button
             onClick={handleLogout}
-            className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-red-400"
+            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-muted-foreground transition-all duration-150 hover:bg-destructive/10 hover:text-destructive"
           >
             <LogOut className="h-4 w-4" />
             Sign out

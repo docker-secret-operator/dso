@@ -10,7 +10,6 @@ import (
 
 	dsoconfig "github.com/docker-secret-operator/dso/pkg/config"
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 )
 
 // NewConfigCmd creates the config management command with subcommands
@@ -214,12 +213,15 @@ func newConfigValidateCmd() *cobra.Command {
 		Short: "Validate DSO configuration for errors",
 		Long: `Validate checks the DSO configuration file for syntax errors and configuration issues.
 
-Checks performed:
-- YAML syntax validity
-- Required fields presence
-- Provider configuration validity
-- Path references accessibility
-- Value format correctness
+It runs exactly the validation the agent applies when it loads the file:
+- YAML syntax and schema decoding
+- Providers: a supported type (aws, azure, huawei, vault, file, env); the
+  native file/env providers accept only the settings their backends read
+- Secrets: name, injection type/path/UID/GID, rotation strategy, provider reference
+- WebUI credentials when the WebUI is enabled
+- Docker socket presence (DOCKER_HOST, or /var/run/docker.sock)
+
+Provider credentials and connectivity are not checked here; see 'docker dso doctor'.
 
 Examples:
   docker dso config validate              # Validate default config
@@ -255,13 +257,9 @@ func validateConfig(configPath string) error {
 // VALIDATION LOGIC
 // ════════════════════════════════════════════════════════════════════════════
 
-type ConfigFile struct {
-	Version   string                 `yaml:"version"`
-	Runtime   map[string]interface{} `yaml:"runtime"`
-	Providers map[string]interface{} `yaml:"providers"`
-	Agent     map[string]interface{} `yaml:"agent"`
-}
-
+// validateConfigFile reads configPath and validates its content with
+// dsoconfig.ParseAndValidate, the same function the agent's LoadConfig uses,
+// so `config validate` can never disagree with what the agent will load.
 func validateConfigFile(configPath string) error {
 	// Check if file exists
 	if _, err := os.Stat(configPath); err != nil {
@@ -276,49 +274,8 @@ func validateConfigFile(configPath string) error {
 		return fmt.Errorf("failed to read config file: %w", err)
 	}
 
-	// Validate YAML syntax
-	var config ConfigFile
-	if err := yaml.Unmarshal(data, &config); err != nil {
-		return fmt.Errorf("invalid YAML syntax: %w", err)
-	}
-
-	// Validate version field
-	if config.Version == "" {
-		return fmt.Errorf("missing required field: version")
-	}
-
-	if !strings.HasPrefix(config.Version, "v") {
-		return fmt.Errorf("invalid version format: %s (expected vX.Y.Z)", config.Version)
-	}
-
-	// Validate runtime section
-	if config.Runtime == nil {
-		return fmt.Errorf("missing required section: runtime")
-	}
-
-	if _, ok := config.Runtime["mode"]; !ok {
-		return fmt.Errorf("missing required field: runtime.mode")
-	}
-
-	// Validate mode value
-	mode := fmt.Sprintf("%v", config.Runtime["mode"])
-	if mode != "local" && mode != "agent" {
-		return fmt.Errorf("invalid runtime.mode: %s (expected 'local' or 'agent')", mode)
-	}
-
-	// Validate agent section (optional)
-	if config.Agent != nil {
-		if cache, ok := config.Agent["cache"].(map[string]interface{}); ok {
-			if maxSize, ok := cache["max_size"]; ok {
-				maxSizeStr := fmt.Sprintf("%v", maxSize)
-				if !isValidSize(maxSizeStr) {
-					return fmt.Errorf("invalid agent.cache.max_size format: %s (expected like '100Mi', '1Gi')", maxSizeStr)
-				}
-			}
-		}
-	}
-
-	return nil
+	_, err = dsoconfig.ParseAndValidate(data)
+	return err
 }
 
 func isValidSize(s string) bool {

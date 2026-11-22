@@ -110,7 +110,80 @@ describe('SecretsContent rotate action', () => {
     )
   })
 
-  it('shows a failure state when the POST itself rejects', async () => {
+  // UI-01 regressions: useWebSocket PREPENDS frames, so index 0 is newest.
+  it('reflects the NEWEST event when several exist for the same secret', async () => {
+    useWebSocketMock.mockReturnValue({
+      events: [
+        { timestamp: '2026-01-01T00:02:00Z', secret: 'db-password', event_type: 'rotation_failed', status: 'failure' },
+        { timestamp: '2026-01-01T00:01:00Z', secret: 'db-password', event_type: 'rotation_succeeded', status: 'success' },
+      ],
+      connectionState: 'connected',
+    })
+    render(<SecretsContent />)
+    await waitFor(() =>
+      expect(screen.getByTestId('rotate-status-db-password')).toHaveTextContent('Rotation failed')
+    )
+  })
+
+  it('updates the badge when a newer event is prepended, ignoring other secrets', async () => {
+    const older = { timestamp: '2026-01-01T00:01:00Z', secret: 'db-password', event_type: 'rotation_failed', status: 'failure' }
+    useWebSocketMock.mockReturnValue({ events: [older], connectionState: 'connected' })
+    const { rerender } = render(<SecretsContent />)
+    await waitFor(() =>
+      expect(screen.getByTestId('rotate-status-db-password')).toHaveTextContent('Rotation failed')
+    )
+
+    const newer = { timestamp: '2026-01-01T00:02:00Z', secret: 'db-password', event_type: 'rotation_succeeded', status: 'success' }
+    const otherSecret = { timestamp: '2026-01-01T00:03:00Z', secret: 'api-key', event_type: 'rotation_failed', status: 'failure' }
+    useWebSocketMock.mockReturnValue({ events: [otherSecret, newer, older], connectionState: 'connected' })
+    rerender(<SecretsContent />)
+    await waitFor(() =>
+      expect(screen.getByTestId('rotate-status-db-password')).toHaveTextContent('Rotated')
+    )
+  })
+
+  it('does not let an out-of-order (replayed) older event override a newer outcome', async () => {
+    const newer = { timestamp: '2026-01-01T00:05:00Z', secret: 'db-password', event_type: 'rotation_succeeded', status: 'success' }
+    useWebSocketMock.mockReturnValue({ events: [newer], connectionState: 'connected' })
+    const { rerender } = render(<SecretsContent />)
+    await waitFor(() =>
+      expect(screen.getByTestId('rotate-status-db-password')).toHaveTextContent('Rotated')
+    )
+
+    // History replay on reconnect: an OLDER failure arrives after the success.
+    const replayedOlder = { timestamp: '2026-01-01T00:01:00Z', secret: 'db-password', event_type: 'rotation_failed', status: 'failure' }
+    useWebSocketMock.mockReturnValue({ events: [replayedOlder, newer], connectionState: 'connected' })
+    rerender(<SecretsContent />)
+    // Let effects flush, then confirm the newer outcome is still shown.
+    await screen.findByTestId('rotate-button-db-password')
+    expect(screen.getByTestId('rotate-status-db-password')).toHaveTextContent('Rotated')
+  })
+
+  it('keeps the in-progress state when an unrelated event or a replay of an already-seen outcome arrives', async () => {
+    const prior = { timestamp: '2026-01-01T00:01:00Z', secret: 'db-password', event_type: 'rotation_succeeded', status: 'success' }
+    useWebSocketMock.mockReturnValue({ events: [prior], connectionState: 'connected' })
+    rotateSecretMock.mockResolvedValue({ status: 'accepted', secret: 'db-password' })
+    const user = userEvent.setup()
+    const { rerender } = render(<SecretsContent />)
+    await waitFor(() =>
+      expect(screen.getByTestId('rotate-status-db-password')).toHaveTextContent('Rotated')
+    )
+    await user.click(screen.getByTestId('rotate-button-db-password'))
+    await user.click(await screen.findByTestId('rotate-confirm'))
+    await waitFor(() =>
+      expect(screen.getByTestId('rotate-status-db-password')).toHaveTextContent('Rotating')
+    )
+
+    // Same prior outcome replayed as a NEW object (reconnect), plus an unrelated event.
+    const replayedPrior = { ...prior }
+    const unrelated = { timestamp: '2026-01-01T00:09:00Z', secret: 'api-key', event_type: 'rotation_succeeded', status: 'success' }
+    useWebSocketMock.mockReturnValue({ events: [unrelated, replayedPrior, prior], connectionState: 'connected' })
+    rerender(<SecretsContent />)
+    await screen.findByTestId('rotate-button-db-password')
+    expect(screen.getByTestId('rotate-status-db-password')).toHaveTextContent('Rotating')
+  })
+
+  it('shows a request failure when the POST itself rejects', async () => {
     rotateSecretMock.mockRejectedValue(new Error('Unknown secret'))
     const user = userEvent.setup()
     render(<SecretsContent />)
@@ -118,7 +191,7 @@ describe('SecretsContent rotate action', () => {
     await user.click(await screen.findByTestId('rotate-confirm'))
 
     await waitFor(() =>
-      expect(screen.getByTestId('rotate-status-db-password')).toHaveTextContent('Rotation failed')
+      expect(screen.getByTestId('rotate-status-db-password')).toHaveTextContent('Request failed')
     )
   })
 

@@ -170,9 +170,9 @@ See [Event-Driven Rotation](EVENT_DRIVEN_ROTATION.md) for details on the Event R
 
 ## Configuration
 
-### Default Values (Production-Ready)
+### Default Values
 
-Smart Polling requires **zero configuration**. Default values are optimized for production:
+Smart Polling component configuration parameters (reference; note this component is not wired into the production agent loop, see status warning above):
 
 ```yaml
 # These values are built-in; no configuration required

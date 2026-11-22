@@ -996,7 +996,9 @@ func TestLedgerEngine_GuardAlwaysAsked_LedgerNeverBypasses(t *testing.T) {
 	if e := h.entry("app"); e.Applied != nil || e.State != ledger.EntryPending {
 		t.Fatalf("entry %+v", e)
 	}
-	_ = h.te.StateTracker.MarkRecoveredRecord(JournalRecordByID(h.te.StateTracker, "rot-crit"))
+	// S4a E-8 (A-06a): the public writer refuses the critical_error record; the
+	// operator's resolution goes through the verified path (helper asserts both).
+	resolveCriticalAsOperator(t, h.te.StateTracker, JournalRecordByID(h.te.StateTracker, "rot-crit"))
 	if d := h.decide("two"); d != RotationDispatched {
 		t.Fatalf("after the operator: %s", d)
 	}

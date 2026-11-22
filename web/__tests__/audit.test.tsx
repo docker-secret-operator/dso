@@ -9,9 +9,11 @@ vi.mock('next/navigation', () => ({
 
 const fetchAuditMock = vi.fn()
 const fetchAuditStatusMock = vi.fn()
+const fetchAuditVerifyMock = vi.fn()
 vi.mock('@/lib/api/audit', () => ({
   fetchAudit: () => fetchAuditMock(),
   fetchAuditStatus: () => fetchAuditStatusMock(),
+  fetchAuditVerify: () => fetchAuditVerifyMock(),
 }))
 
 import { AuditContent } from '@/components/audit-content'
@@ -47,6 +49,15 @@ describe('AuditContent', () => {
     const loading = screen.getByTestId('audit-loading')
     expect(loading).toBeInTheDocument()
     expect(loading).toHaveAttribute('aria-busy', 'true')
+  })
+
+  it('labels integrity status as unverified until a verification result exists', async () => {
+    fetchAuditMock.mockResolvedValue([secretFetch])
+    render(<AuditContent />)
+
+    await waitFor(() => expect(screen.getByTestId('audit-content')).toBeInTheDocument())
+    expect(screen.getByText('No verification result yet')).toBeInTheDocument()
+    expect(screen.getAllByText('Unverified').length).toBeGreaterThan(0)
   })
 
   it('renders real audit data loaded from GET /api/audit', async () => {
@@ -226,5 +237,37 @@ describe('AuditContent', () => {
     fetchAuditStatusMock.mockResolvedValue({ durable_enabled: true, write_failures: 3 })
     render(<AuditContent />)
     expect(await screen.findByTestId('audit-durable-failures')).toHaveTextContent('3 event(s) could not be persisted')
+  })
+
+  describe('audit ledger verification', () => {
+    it('runs cryptographic verification and reflects verified status', async () => {
+      fetchAuditMock.mockResolvedValue([secretFetch])
+      fetchAuditStatusMock.mockResolvedValue({ durable_enabled: true, write_failures: 0 })
+      fetchAuditVerifyMock.mockResolvedValue({ status: 'verified', record_count: 42, tip_seq: 42 })
+      const user = userEvent.setup()
+      render(<AuditContent />)
+
+      const verifyBtn = await screen.findByRole('button', { name: /verify ledger/i })
+      expect(verifyBtn).toBeInTheDocument()
+      await user.click(verifyBtn)
+
+      await waitFor(() => expect(screen.getAllByText('Chain Verified').length).toBeGreaterThan(0))
+      expect(screen.getByText('Tip Seq #42 intact')).toBeInTheDocument()
+      expect(screen.getByText('No discrepancies in this verification')).toBeInTheDocument()
+    })
+
+    it('surfaces integrity failure when verification fails', async () => {
+      fetchAuditMock.mockResolvedValue([secretFetch])
+      fetchAuditStatusMock.mockResolvedValue({ durable_enabled: true, write_failures: 0 })
+      fetchAuditVerifyMock.mockResolvedValue({ status: 'integrity_failure', reason: 'bad linkage at seq 2' })
+      const user = userEvent.setup()
+      render(<AuditContent />)
+
+      const verifyBtn = await screen.findByRole('button', { name: /verify ledger/i })
+      await user.click(verifyBtn)
+
+      await waitFor(() => expect(screen.getAllByText('Integrity Failure').length).toBeGreaterThan(0))
+      expect(screen.getByText('Integrity failure in this verification')).toBeInTheDocument()
+    })
   })
 })

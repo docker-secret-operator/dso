@@ -132,3 +132,5 @@ local-secrets/
 .claude-flow/
 **/.claude-flow/
 .claude/
+dso.yaml
+.secrets

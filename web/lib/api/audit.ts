@@ -43,3 +43,28 @@ export async function fetchAuditStatus(): Promise<AuditStatus | null> {
     return null
   }
 }
+
+export interface AuditVerifyResult {
+  status: 'verified' | 'integrity_failure' | 'unavailable'
+  record_count?: number
+  tip_seq?: number
+  reason?: string
+}
+
+/**
+ * GET /api/audit/verify -- performs cryptographic SHA-256 hash-chain verification
+ * of the agent's durable audit ledger file via audit.ReadVerified(path).
+ * Read-only, tamper-evident verification.
+ */
+export async function fetchAuditVerify(): Promise<AuditVerifyResult> {
+  try {
+    const res = await apiFetch('/api/audit/verify')
+    if (!res.ok) {
+      return { status: 'unavailable', reason: `Verification endpoint returned HTTP ${res.status}` }
+    }
+    const data = await res.json()
+    return data as AuditVerifyResult
+  } catch (err) {
+    return { status: 'unavailable', reason: err instanceof Error ? err.message : 'Verification request failed' }
+  }
+}

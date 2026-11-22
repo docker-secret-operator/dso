@@ -1,5 +1,6 @@
 import { isAxiosError } from 'axios'
 import { apiClient } from '../api-client'
+import { AuthenticationError, ForbiddenError } from '../errors'
 import {
   LoginRequest,
   LoginResponse,
@@ -38,16 +39,39 @@ export async function logout(): Promise<LogoutResponse> {
 }
 
 /**
+ * True only for an explicit authentication rejection from the server
+ * (401/403). apiClient's interceptor converts those into
+ * AuthenticationError/ForbiddenError; the raw axios check covers callers that
+ * bypass the interceptor.
+ */
+export function isAuthRejection(error: unknown): boolean {
+  if (error instanceof AuthenticationError || error instanceof ForbiddenError) return true
+  if (isAxiosError(error)) {
+    const status = error.response?.status
+    return status === 401 || status === 403
+  }
+  return false
+}
+
+/**
  * Asks the server whether the current session cookie is valid. This is the
  * only source of truth for auth state on the client -- there is no token to
  * inspect locally.
+ *
+ * Resolves `true` for 200 {"authenticated":true}, and `false` ONLY when the
+ * server explicitly says the session is not valid (401/403, or a 200 that
+ * does not report authenticated). Anything else -- fetch rejection, timeout,
+ * offline, 5xx, unexpected 4xx -- REJECTS with the typed error so callers
+ * can show an error/retry state instead of treating the operator as logged
+ * out (UI-02).
  */
 export async function checkSession(): Promise<boolean> {
   try {
     const response = await apiClient.client.get<SessionCheckResponse>(`${API_BASE}/session`)
     return response.data.authenticated === true
-  } catch {
-    return false
+  } catch (error: unknown) {
+    if (isAuthRejection(error)) return false
+    throw error
   }
 }
 

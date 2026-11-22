@@ -1,4 +1,5 @@
 import { apiFetch } from '../api-fetch'
+import { ApiError } from '../errors'
 
 /** Matches internal/server/rest.go handleHealth: `{"status":"up"}`. */
 export interface HealthResponse {
@@ -43,7 +44,7 @@ export async function fetchHealth(): Promise<HealthResponse> {
 
 export async function fetchSecrets(): Promise<SecretsResponse> {
   const res = await apiFetch('/api/secrets')
-  if (!res.ok) throw new Error(`Failed to load secrets (${res.status})`)
+  if (!res.ok) throw new ApiError(res.status, `Failed to load secrets (${res.status})`)
   return res.json()
 }
 

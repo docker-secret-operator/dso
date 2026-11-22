@@ -36,10 +36,10 @@ dso system [flags]
 
 * [dso](dso.md)	 - Docker Secret Operator (DSO) — Secret lifecycle runtime for Docker Compose
 * [dso system disable](dso_system_disable.md)	 - Disable DSO agent service
-* [dso system doctor](dso_system_doctor.md)	 - Diagnose the local DSO environment and current project
+* [dso system doctor](dso_system_doctor.md)	 - Deprecated alias of 'dso doctor'
 * [dso system enable](dso_system_enable.md)	 - Enable DSO agent service
 * [dso system logs](dso_system_logs.md)	 - View DSO agent service logs
 * [dso system restart](dso_system_restart.md)	 - Restart DSO agent service
-* [dso system setup](dso_system_setup.md)	 - Setup DSO provider plugins
+* [dso system setup](dso_system_setup.md)	 - Verify installed provider plugins and record their hash manifest
 * [dso system status](dso_system_status.md)	 - Show DSO agent service status
 

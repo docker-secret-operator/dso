@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"go.uber.org/zap"
@@ -127,6 +128,12 @@ func TestS0Characterization_ManualRecoveryFailedThenRollback(t *testing.T) {
 // succeeds and sets recovered (it compares only Status and Seq with the snapshot).
 //
 // May change with: the A-06 guard on the MarkRecovered* writers in S4.
+//
+// Amended 2026-11-21 (owner-authorized S4a edit E-1, A-06a). Before S4a this test
+// pinned: MarkRecoveredRecord over critical_error succeeds and both the live record and
+// the snapshot become recovered. A-06a guards the public writer: it now refuses with
+// ErrCriticalNotRecoverable and changes neither the live record nor the snapshot. The
+// S0 acceptance record describes the original test and stays valid.
 func TestS0Characterization_MarkRecoveredRecordOverCriticalError(t *testing.T) {
 	st, _ := s0Tracker(t)
 	if err := st.Record(context.Background(), rotation.JournalEvent{
@@ -138,14 +145,14 @@ func TestS0Characterization_MarkRecoveredRecordOverCriticalError(t *testing.T) {
 		t.Fatalf("precondition: status = %q, want critical_error", got)
 	}
 	snap := s0LiveSnapshot(t, st, "r3")
-	if err := st.MarkRecoveredRecord(snap); err != nil {
-		t.Fatalf("MarkRecoveredRecord over critical_error: %v (current behaviour: succeeds)", err)
+	if err := st.MarkRecoveredRecord(snap); !errors.Is(err, ErrCriticalNotRecoverable) {
+		t.Fatalf("MarkRecoveredRecord over critical_error = %v, want ErrCriticalNotRecoverable (A-06a)", err)
 	}
-	if got := s0StatusOf(t, st, "r3"); got != "recovered" {
-		t.Fatalf("status = %q, want recovered", got)
+	if got := s0StatusOf(t, st, "r3"); got != "critical_error" {
+		t.Fatalf("status = %q, want critical_error (unchanged)", got)
 	}
-	if snap.Status != "recovered" {
-		t.Fatalf("snapshot status = %q, want recovered", snap.Status)
+	if snap.Status != "critical_error" {
+		t.Fatalf("snapshot status = %q, want critical_error (unchanged)", snap.Status)
 	}
 }
 

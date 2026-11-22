@@ -80,29 +80,29 @@ export function NotificationBell() {
       {open && (
         <div
           data-testid="notification-panel"
-          className="absolute right-0 top-full z-50 mt-2 w-80 rounded-lg border border-border bg-card shadow-xl"
+          className="absolute right-0 top-full z-50 mt-2 w-80 rounded-xl border border-border/80 bg-card/95 backdrop-blur-md shadow-2xl"
         >
-          <div className="border-b border-border px-4 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          <div className="border-b border-border/70 px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/80">
             Recent failures
           </div>
           <div className="max-h-72 overflow-y-auto">
             {failures.length === 0 ? (
-              <p className="px-4 py-6 text-center text-sm text-muted-foreground">No recent failures.</p>
+              <p className="px-4 py-6 text-center text-xs text-muted-foreground">No recent failures.</p>
             ) : (
               failures.slice(0, 20).map((ev, idx) => (
                 <div
                   key={`${ev.timestamp}-${idx}`}
                   className={cn(
-                    'border-b border-border/60 px-4 py-2.5 text-sm last:border-0',
-                    new Date(ev.timestamp).getTime() > lastSeenAt && 'bg-red-500/5'
+                    'border-b border-border/40 px-4 py-2.5 text-xs last:border-0 hover:bg-accent/40 transition-colors',
+                    new Date(ev.timestamp).getTime() > lastSeenAt && 'bg-red-500/10'
                   )}
                 >
-                  <p className="truncate text-foreground">
+                  <p className="truncate font-medium text-foreground">
                     {ev.event_type ?? 'event'}
                     {ev.secret ? ` — ${ev.secret}` : ''}
                   </p>
-                  {ev.error && <p className="truncate text-xs text-red-400/80">{ev.error}</p>}
-                  <p className="mt-0.5 text-xs text-muted-foreground">
+                  {ev.error && <p className="truncate font-mono text-[11px] text-red-400/90">{ev.error}</p>}
+                  <p className="mt-0.5 text-[10px] text-muted-foreground/70">
                     {new Date(ev.timestamp).toLocaleString()}
                   </p>
                 </div>

@@ -40,16 +40,13 @@ providers:
   #   config:
   #     api_version: "7.3"
 
-  # Example Vault configuration
+  # Example Vault configuration (static token auth only)
   # vault:
   #   type: vault
-  #   auth:
-  #     method: token            # token, kubernetes, jwt, appRole
-  #     params:
-  #       address: https://vault.example.com:8200
-  #       token: YOUR_VAULT_TOKEN
   #   config:
-  #     namespace: admin
+  #     address: https://vault.example.com:8200
+  #     token: YOUR_VAULT_TOKEN
+  #     mount: secret
 
   # Example Huawei configuration
   # huawei:

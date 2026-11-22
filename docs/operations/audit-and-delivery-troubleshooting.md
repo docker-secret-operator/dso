@@ -12,6 +12,10 @@ Read-only first steps. None of the commands below changes agent state.
 | Is it in a healthy state on the host? | `dso doctor` check `DSO-DOCTOR-032` (agent mode; run as root or the agent user so the file can be read). |
 | Can I get the records? | `GET /api/audit/export` (verified NDJSON). It answers 503 if the file is not active and 500, with no content, if the chain fails. |
 
+The Web UI table browses only the bounded in-memory runtime event log. It does not browse individual durable ledger records. The supported Web UI operation for the durable ledger is whole-file verification and verified NDJSON export; inspect exported records with a local NDJSON viewer or command-line tools. The `0600` mode applies to the durable audit file and to a new file created by `dso audit export --output FILE`; it does not describe or constrain the browser's downloaded file permissions.
+
+The Audit page's integrity result describes the most recent verification request only: `0` means that check found no chain discrepancies, `1` means that check found an integrity failure, and `Unverified` means no result is available. It is not a historical count of failures.
+
 `dso audit verify` exit status: `0` verified, `10` integrity failure, `11` verification unavailable (missing, unreadable or non-regular file; not evidence of tampering), `1` any other failure.
 
 ### Symptoms

@@ -24,6 +24,9 @@ import { login as apiLogin, logout as apiLogout, checkSession } from '@/lib/api/
 export interface AuthContextValue {
   isAuthenticated: boolean
   isLoading: boolean
+  /** Last session-check failure that was NOT an auth rejection (network,
+   * timeout, 5xx); null when the last check got a definitive answer. */
+  sessionError: Error | null
   login: (username: string, password: string) => Promise<void>
   logout: () => Promise<void>
   refreshSession: () => Promise<boolean>
@@ -34,11 +37,22 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined)
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [isLoading, setIsLoading] = useState(true)
   const [isAuthenticated, setIsAuthenticated] = useState(false)
+  const [sessionError, setSessionError] = useState<Error | null>(null)
 
+  // UI-02: checkSession() rejects on network/timeout/5xx failures and only
+  // resolves false for an explicit 401/403. A rejection is recorded in
+  // `sessionError` and leaves `isAuthenticated` untouched -- it must never
+  // log the operator out or redirect to /login.
   const refreshSession = useCallback(async (): Promise<boolean> => {
-    const ok = await checkSession()
-    setIsAuthenticated(ok)
-    return ok
+    try {
+      const ok = await checkSession()
+      setSessionError(null)
+      setIsAuthenticated(ok)
+      return ok
+    } catch (error) {
+      setSessionError(error instanceof Error ? error : new Error('Session check failed'))
+      throw error
+    }
   }, [])
 
   // Initialize session on mount
@@ -46,8 +60,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let cancelled = false
     ;(async () => {
       setIsLoading(true)
-      const ok = await checkSession()
+      let ok: boolean
+      try {
+        ok = await checkSession()
+      } catch (error) {
+        if (cancelled) return
+        setSessionError(error instanceof Error ? error : new Error('Session check failed'))
+        setIsLoading(false)
+        return
+      }
       if (cancelled) return
+      setSessionError(null)
       setIsAuthenticated(ok)
       setIsLoading(false)
 
@@ -94,6 +117,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value: AuthContextValue = {
     isAuthenticated,
     isLoading,
+    sessionError,
     login,
     logout,
     refreshSession,

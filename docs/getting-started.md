@@ -323,11 +323,9 @@ mode: agent
 providers:
   vault:
     type: vault
-    auth:
-      method: token
-      params:
-        address: https://vault.example.com:8200
-        token: YOUR_VAULT_TOKEN    # or use VAULT_TOKEN env var
+    config:
+      address: https://vault.example.com:8200   # https required for non-loopback hosts
+      token: YOUR_VAULT_TOKEN                   # literal value; DSO does not expand ${VAR} in dso.yaml
 
 secrets:
   - name: database_credentials

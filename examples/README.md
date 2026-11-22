@@ -1,6 +1,6 @@
 # DSO Examples (V3.2)
 
-Complete, production-ready examples for Docker Secret Operator across different cloud providers and use cases.
+Example configurations (not production-qualified; DSO has open qualification gates) for Docker Secret Operator across different cloud providers and use cases.
 
 ## 🚀 Quick Start
 
@@ -9,10 +9,16 @@ Use the `file` provider for local development without cloud credentials:
 
 ```bash
 mkdir -p .secrets
-echo '{"password":"dev-pass"}' > .secrets/db-password.json
+# examples/dso-local.yaml reads the secret named "postgres-password"
+echo '{"password":"dev-pass"}' > .secrets/postgres-password.json
 
-docker dso up -d -c examples/dso-local.yaml
+dso config validate -c examples/dso-local.yaml
 ```
+
+The example injects the secret as a file (`/run/secrets/pg_pass`), and file
+injection requires a non-root `uid`/`gid` (the example uses `1000`). The
+`file` provider reads `<name>` or `<name>.json` from `config.path`, and a
+relative path resolves against the working directory of the DSO process.
 
 ### Cloud Provider Setup
 

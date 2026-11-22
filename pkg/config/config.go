@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -245,7 +247,19 @@ type SecretMapping struct {
 	Mappings map[string]string `yaml:"mappings"`
 }
 
+// RuntimeConfig is the optional `runtime:` section written by the bootstrap
+// config builder. The agent does not act on it, but a present runtime.mode
+// must still be one of the supported modes (see Validate).
+type RuntimeConfig struct {
+	Mode     string `yaml:"mode,omitempty"`
+	LogLevel string `yaml:"log_level,omitempty"`
+}
+
 type Config struct {
+	// Version is informational (bootstrap writes e.g. "v1.0.0"); it is
+	// optional and not interpreted.
+	Version       string                    `yaml:"version,omitempty"`
+	Runtime       RuntimeConfig             `yaml:"runtime,omitempty"`
 	Providers     map[string]ProviderConfig `yaml:"providers"`
 	Agent         AgentConfig               `yaml:"agent"`
 	Defaults      DefaultsConfig            `yaml:"defaults,omitempty"`
@@ -360,19 +374,96 @@ func (s *SecretMapping) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
+// pluginProviderTypes are the provider types served by an external plugin
+// binary (dso-provider-<type>); each plugin validates its own config map.
+var pluginProviderTypes = map[string]bool{"vault": true, "aws": true, "azure": true, "huawei": true}
+
+// nativeProviderConfigKeys lists, for each provider type that
+// pkg/provider.LoadProvider runs in-process (pkg/backend/file and
+// pkg/backend/env), the exact provider.config keys that backend reads.
+// Anything else would be silently ignored by the backend, so it is rejected.
+var nativeProviderConfigKeys = map[string][]string{
+	"file": {"path"}, // optional; FileProvider defaults to /etc/dso/secrets
+	"env":  {},
+}
+
+// ValidProviderTypes returns every provider type the loader supports, sorted.
+func ValidProviderTypes() []string {
+	out := make([]string, 0, len(pluginProviderTypes)+len(nativeProviderConfigKeys))
+	for t := range pluginProviderTypes {
+		out = append(out, t)
+	}
+	for t := range nativeProviderConfigKeys {
+		out = append(out, t)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// validateNativeProvider checks a `file` or `env` provider against what its
+// in-process backend actually consumes. These backends take no region or
+// credentials, so setting them is a configuration error rather than a no-op.
+func validateNativeProvider(name string, prov ProviderConfig) error {
+	if prov.Region != "" {
+		return fmt.Errorf("provider '%s' (type '%s') does not support 'region'", name, prov.Type)
+	}
+	if prov.Auth.Method != "" || len(prov.Auth.Params) > 0 {
+		return fmt.Errorf("provider '%s' (type '%s') does not support 'auth'", name, prov.Type)
+	}
+	allowed := nativeProviderConfigKeys[prov.Type]
+	keys := make([]string, 0, len(prov.Config))
+	for k := range prov.Config {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if !slices.Contains(allowed, k) {
+			supported := "none"
+			if len(allowed) > 0 {
+				supported = strings.Join(allowed, ", ")
+			}
+			return fmt.Errorf("provider '%s' (type '%s') has unsupported config key '%s' (supported: %s)", name, prov.Type, k, supported)
+		}
+	}
+	if p, ok := prov.Config["path"]; ok && prov.Type == "file" {
+		if strings.TrimSpace(p) == "" {
+			return fmt.Errorf("provider '%s' (type 'file') has an empty config.path; set a directory or omit the key to use /etc/dso/secrets", name)
+		}
+		if strings.ContainsRune(p, 0) {
+			return fmt.Errorf("provider '%s' (type 'file') config.path contains a NUL byte", name)
+		}
+	}
+	return nil
+}
+
 func (c *Config) Validate() error {
+	if c.Runtime.Mode != "" && c.Runtime.Mode != "local" && c.Runtime.Mode != "agent" {
+		return fmt.Errorf("invalid runtime.mode: %s (expected 'local' or 'agent')", c.Runtime.Mode)
+	}
+
 	if len(c.Providers) == 0 {
 		return fmt.Errorf("at least one provider must be configured")
 	}
 
-	// Validate providers
-	validProviderTypes := map[string]bool{"vault": true, "aws": true, "azure": true, "huawei": true}
-	for name, prov := range c.Providers {
+	// Validate providers. Sorted so the first reported error is deterministic.
+	providerNames := make([]string, 0, len(c.Providers))
+	for name := range c.Providers {
+		providerNames = append(providerNames, name)
+	}
+	sort.Strings(providerNames)
+	for _, name := range providerNames {
+		prov := c.Providers[name]
 		if prov.Type == "" {
 			return fmt.Errorf("provider '%s' missing 'type'", name)
 		}
-		if !validProviderTypes[prov.Type] {
-			return fmt.Errorf("provider '%s' has invalid type '%s'", name, prov.Type)
+		if _, native := nativeProviderConfigKeys[prov.Type]; native {
+			if err := validateNativeProvider(name, prov); err != nil {
+				return err
+			}
+			continue
+		}
+		if !pluginProviderTypes[prov.Type] {
+			return fmt.Errorf("provider '%s' has invalid type '%s' (supported: %s)", name, prov.Type, strings.Join(ValidProviderTypes(), ", "))
 		}
 		// Validate auth config if present
 		if prov.Auth.Method != "" {
@@ -1092,11 +1183,8 @@ func LoadConfig(cfgFile string) (*Config, error) {
 		return nil, fmt.Errorf("failed to read config file %s: %w", cfgFile, err)
 	}
 
-	var cfg Config
 	legacyMappingFallbacks.Store(0)
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("failed to parse yaml config: %w", err)
-	}
+	cfg, err := ParseAndValidate(data)
 	// One notice per file per process: `validate`/`doctor` load the same file
 	// several times and would otherwise repeat it.
 	if n := legacyMappingFallbacks.Swap(0); n > 0 {
@@ -1104,11 +1192,26 @@ func LoadConfig(cfgFile string) (*Config, error) {
 			fmt.Fprintf(os.Stderr, "[DSO] config: %d secret mapping(s) in %s use the legacy format and were read via the compatibility path\n", n, cfgFile)
 		}
 	}
+	if err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
 
+// ParseAndValidate is the single source of truth for DSO configuration
+// content validation: it decodes dso.yaml bytes with the same schema the
+// agent uses and runs Validate. LoadConfig (agent, compose, doctor, ...) and
+// `dso config validate` both go through it, so they accept and reject exactly
+// the same files. Path policy (IsSafeConfigPath) is LoadConfig's concern and
+// is deliberately not part of content validation.
+func ParseAndValidate(data []byte) (*Config, error) {
+	var cfg Config
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return nil, fmt.Errorf("failed to parse yaml config: %w", err)
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("validation failed: %w", err)
 	}
-
 	return &cfg, nil
 }
 

@@ -80,9 +80,17 @@ const (
 	// marks itself unhealthy so the readiness gate must refuse it. The server
 	// binary lives on the read-only backend volume, which the rolling/restart
 	// strategies carry into the replacement with the rest of HostConfig.
-	trafficScript = `mkdir -p /www; head -c8 /dev/urandom | od -An -tx1 | tr -d ' \n' > /www/index.html; ` +
+	trafficBackendScript = `mkdir -p /www; head -c8 /dev/urandom | od -An -tx1 | tr -d ' \n' > /www/index.html; ` +
 		`if [ -n "${FAIL_READINESS:-}" ] && [ "${APP_PASSWORD:-}" = rotated-value ]; then touch /tmp/bad; fi; ` +
 		`exec ` + backendMountDir + `/` + backendBinaryName + ` -listen :80 -body /www/index.html`
+
+	// trafficScript is the original busybox httpd workload, unchanged. It needs no
+	// backend volume, so legacy tests that start a plain container with it (for
+	// example TestShadowClone_DoesNotDuplicateNetworkIdentity) keep working. The
+	// traffic rig itself uses trafficBackendScript.
+	trafficScript = `mkdir -p /www; head -c8 /dev/urandom | od -An -tx1 | tr -d ' \n' > /www/index.html; ` +
+		`if [ -n "${FAIL_READINESS:-}" ] && [ "${APP_PASSWORD:-}" = rotated-value ]; then touch /tmp/bad; fi; ` +
+		`exec httpd -f -p 80 -h /www`
 
 	backendMountDir   = "/opt/dso-it"
 	backendBinaryName = "dso-it-backend"
@@ -336,7 +344,7 @@ func newTrafficRig(t *testing.T, o rigOpts) *trafficRig {
 		// binding is stripped into a label so the DSO proxy owns it.
 		args = append(args, "--label", fmt.Sprintf("dso.host_ports=%d:80", hostPort))
 	}
-	args = append(args, testImage, "sh", "-c", trafficScript)
+	args = append(args, testImage, "sh", "-c", trafficBackendScript)
 	id := dockerCmd(t, args...)
 	cleanupByLabel(t, cli, dockerguard.LabelRun, dockerguard.Current(t).Config.RunID)
 

@@ -270,11 +270,10 @@ mode: agent
 providers:
   vault:
     type: vault
-    address: https://vault.example.com:8200
-    auth:
-      method: token
-      token_env: VAULT_TOKEN
-    mount_path: secret/data
+    config:
+      address: https://vault.example.com:8200   # https required for non-loopback hosts
+      token: s.xxxxxxxxxxxxx                    # literal value; no ${VAR} expansion
+      mount: secret
 
 defaults:
   inject:
@@ -322,8 +321,8 @@ No special environment variables required.
 ### Agent Mode (Production)
 
 ```bash
-# Required for token-based auth
-export VAULT_TOKEN="s.xxxxxxxxxxxxx"
+# Vault: the token is read from providers.<name>.config.token in dso.yaml,
+# not from the VAULT_TOKEN environment variable.
 
 # For AWS (optional - uses IAM role by default)
 export AWS_REGION="us-east-1"

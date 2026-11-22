@@ -13,6 +13,7 @@ vi.mock('@/lib/api/dashboard', () => ({
 }))
 
 import { SecretsContent } from '@/components/secrets-content'
+import { ApiError } from '@/lib/errors'
 
 const dbPassword = {
   name: 'db-password',
@@ -63,7 +64,7 @@ describe('SecretsContent', () => {
       render(<SecretsContent />)
 
       await waitFor(() => expect(screen.getByTestId('secrets-empty')).toBeInTheDocument())
-      expect(screen.getByText('No managed secrets yet')).toBeInTheDocument()
+      expect(screen.getByText('No managed secrets found')).toBeInTheDocument()
       // Zero real secrets is not the same UI as an API failure.
       expect(screen.queryByTestId('secrets-error')).not.toBeInTheDocument()
     })
@@ -78,22 +79,35 @@ describe('SecretsContent', () => {
       expect(screen.queryByTestId('secrets-empty')).not.toBeInTheDocument()
     })
 
-    it('never renders "0 managed secrets" copy when the request failed', async () => {
+    it('never renders a zero count when the request failed', async () => {
       fetchSecretsMock.mockRejectedValue(new Error('network error'))
 
       render(<SecretsContent />)
 
       await waitFor(() => expect(screen.getByTestId('secrets-error')).toBeInTheDocument())
       expect(screen.queryByTestId('secrets-summary')).not.toBeInTheDocument()
+      expect(screen.queryByText('0 Configured')).not.toBeInTheDocument()
     })
 
-    it('renders "Not available" rather than fabricating a value for missing version/last-updated', async () => {
+    it('omits version and update columns when the API does not provide those fields', async () => {
       fetchSecretsMock.mockResolvedValue({ total_count: 1, active_secrets: [dbPassword] })
 
       render(<SecretsContent />)
 
       await waitFor(() => expect(screen.getByTestId('secrets-content')).toBeInTheDocument())
-      expect(screen.getAllByText('Not available').length).toBeGreaterThan(0)
+      expect(screen.queryByRole('columnheader', { name: /version/i })).not.toBeInTheDocument()
+      expect(screen.queryByRole('columnheader', { name: /last updated/i })).not.toBeInTheDocument()
+    })
+
+    it('distinguishes a forbidden response from an empty inventory', async () => {
+      fetchSecretsMock.mockRejectedValue(new ApiError(403, 'forbidden'))
+
+      render(<SecretsContent />)
+
+      expect(await screen.findByText('Access denied')).toBeInTheDocument()
+      expect(screen.getByText(/does not have permission/i)).toBeInTheDocument()
+      expect(screen.queryByTestId('secrets-empty')).not.toBeInTheDocument()
+      expect(screen.queryByText('0 Configured')).not.toBeInTheDocument()
     })
   })
 
@@ -132,9 +146,9 @@ describe('SecretsContent', () => {
     expect(document.body.innerHTML).not.toContain('super-secret-plaintext-value')
     const rendered = document.body.textContent ?? ''
     const occurrences = rendered.split(sentinel).length - 1
-    // It's expected once (surfaced honestly from last_error, which the
-    // backend contract promises is safe) and never from a `value` field.
-    expect(occurrences).toBeLessThanOrEqual(1)
+    // Error strings can contain sensitive provider data, so neither values
+    // nor error text are ever rendered into the page.
+    expect(occurrences).toBe(0)
   })
 
   describe('search', () => {
@@ -198,6 +212,21 @@ describe('SecretsContent', () => {
       expect(screen.getByText('api-key')).toBeInTheDocument()
     })
 
+    it('filters by status when the API returns multiple statuses', async () => {
+      fetchSecretsMock.mockResolvedValue({
+        total_count: 2,
+        active_secrets: [dbPassword, { ...apiKey, status: 'error' }],
+      })
+      const user = userEvent.setup()
+      render(<SecretsContent />)
+
+      await waitFor(() => expect(screen.getByTestId('secrets-content')).toBeInTheDocument())
+      await user.selectOptions(screen.getByTestId('filter-status'), 'error')
+
+      expect(screen.queryByText('db-password')).not.toBeInTheDocument()
+      expect(screen.getByText('api-key')).toBeInTheDocument()
+    })
+
     it('filters by rotation state', async () => {
       fetchSecretsMock.mockResolvedValue({ total_count: 2, active_secrets: [dbPassword, apiKey] })
       const user = userEvent.setup()
@@ -249,7 +278,8 @@ describe('SecretsContent', () => {
     await waitFor(() => expect(screen.getByTestId('secrets-content')).toBeInTheDocument())
     // The safe error is available (e.g. via title/aria-label), not printed
     // as a giant inline block in the row itself.
-    expect(screen.getByLabelText(/provider timeout after 30s/)).toBeInTheDocument()
+    expect(screen.getByLabelText(/operational issue was reported/i)).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('provider timeout after 30s')
   })
 
   it('expands a row to show safe metadata detail, including last_error, without a value field', async () => {
@@ -264,7 +294,8 @@ describe('SecretsContent', () => {
     await user.click(screen.getByText('db-password'))
 
     const detail = screen.getByTestId('secret-detail-db-password')
-    expect(within(detail).getByText('provider timeout after 30s')).toBeInTheDocument()
+    expect(within(detail).getByText(/error details are hidden/i)).toBeInTheDocument()
+    expect(within(detail).queryByText('provider timeout after 30s')).not.toBeInTheDocument()
     expect(within(detail).getByText('3')).toBeInTheDocument()
     expect(within(detail).queryByText(/reveal/i)).not.toBeInTheDocument()
     expect(within(detail).queryByText(/copy/i)).not.toBeInTheDocument()

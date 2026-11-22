@@ -1,8 +1,10 @@
 ## dso system doctor
 
-Diagnose the local DSO environment and current project
+Deprecated alias of 'dso doctor'
 
 ### Synopsis
+
+Deprecated: use 'docker dso doctor'. This alias runs exactly the same checks.
 
 Diagnose the local DSO environment and current project.
 

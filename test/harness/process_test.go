@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -62,6 +63,16 @@ func startHelper(t *testing.T, mode string, extra ...string) *Proc {
 	return p
 }
 
+// requireProcFS skips tests that depend on the harness's /proc-based process
+// identity (start-time verification), which exists only on Linux. On other
+// platforms TerminateGroup deliberately refuses to signal an unverifiable pid.
+func requireProcFS(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skipf("needs Linux /proc process identity; GOOS=%s", runtime.GOOS)
+	}
+}
+
 func alive(pid int) bool { return syscall.Kill(pid, 0) == nil }
 
 func TestExitStatusAndSignalAreReportedExactly(t *testing.T) {
@@ -78,6 +89,7 @@ func TestExitStatusAndSignalAreReportedExactly(t *testing.T) {
 }
 
 func TestChildRunsInItsOwnProcessGroup(t *testing.T) {
+	requireProcFS(t)
 	p := startHelper(t, "sleep")
 	st, err := readStat(p.PID())
 	if err != nil {
@@ -92,6 +104,7 @@ func TestChildRunsInItsOwnProcessGroup(t *testing.T) {
 }
 
 func TestTerminateGroupKillsChildAndGrandchildOnly(t *testing.T) {
+	requireProcFS(t)
 	pidfile := filepath.Join(t.TempDir(), "gc")
 	p := startHelper(t, "spawn", "HELPER_PIDFILE="+pidfile)
 	var gc int
@@ -121,6 +134,7 @@ func TestTerminateGroupKillsChildAndGrandchildOnly(t *testing.T) {
 }
 
 func TestTerminateGroupEscalatesToKill(t *testing.T) {
+	requireProcFS(t)
 	p := startHelper(t, "ignoreterm")
 	time.Sleep(300 * time.Millisecond) // let the helper install its handler
 	start := time.Now()

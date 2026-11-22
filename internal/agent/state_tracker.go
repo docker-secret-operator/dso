@@ -490,6 +490,10 @@ var (
 	// legacy records (or by a legacy record whose key contradicts its content).
 	// Nothing is modified; an operator must review the preserved records.
 	ErrRotationIdentityAmbiguous = errors.New("rotation identity is ambiguous in the journal; operator review required")
+	// ErrCriticalNotRecoverable: the record is critical_error (an operator is
+	// required) and a public writer may not mark it recovered. Only automatic
+	// recovery, after it verified the workload itself, lifts such a record.
+	ErrCriticalNotRecoverable = errors.New("rotation record is critical_error and cannot be marked recovered")
 )
 
 // byID returns the live record whose identity is rotationID, or nil. Only an
@@ -683,6 +687,8 @@ func (st *StateTracker) deleteLocked(state *RotationState) error {
 }
 
 // MarkRecoveredID / MarkCriticalErrorID update the record of rotationID.
+// MarkRecoveredID refuses (ErrCriticalNotRecoverable) a record whose live status is
+// critical_error.
 func (st *StateTracker) MarkRecoveredID(rotationID string) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -690,11 +696,28 @@ func (st *StateTracker) MarkRecoveredID(rotationID string) error {
 	if state == nil {
 		return st.lookupErr(rotationID)
 	}
+	_, err := st.recoverLocked(state, false)
+	return err
+}
+
+// recoverLocked is the single place a record is moved to "recovered" (A-06a). live
+// must be the tracker's own record (never a caller's snapshot): the critical_error
+// guard reads its CURRENT status. verified=false (the public writers) refuses a
+// critical_error record; verified=true is reserved for automatic recovery, which has
+// itself verified the workload (markRecoveredByRecovery). The caller must hold st.mu
+// for writing.
+func (st *StateTracker) recoverLocked(live *RotationState, verified bool) (time.Time, error) {
+	if !verified && live.Status == "critical_error" {
+		return time.Time{}, fmt.Errorf("%w: %q", ErrCriticalNotRecoverable, live.RotationID)
+	}
+	now := time.Now()
 	tx := st.beginStage()
-	state = tx.touch(state)
-	state.Status = "recovered"
-	state.LastUpdate = time.Now()
-	return st.commitStage(tx)
+	staged := tx.touch(live)
+	staged.Status, staged.LastUpdate = "recovered", now
+	if err := st.commitStage(tx); err != nil {
+		return time.Time{}, err
+	}
+	return now, nil
 }
 
 func (st *StateTracker) MarkCriticalErrorID(rotationID, errorMsg string) error {
@@ -855,18 +878,35 @@ func (st *StateTracker) CleanupOldStates(retentionPeriod time.Duration) error {
 // the live record has moved on since the snapshot was taken (a different Status or
 // Seq, e.g. it completed in between) the call is refused and nothing is modified, so
 // a stale snapshot can never resolve, escalate or overwrite a newer state.
+//
+// MarkRecoveredRecord never lifts a critical_error record (ErrCriticalNotRecoverable):
+// the guard reads the LIVE record, so neither a stale snapshot nor a caller-supplied
+// status bypasses it.
 func (st *StateTracker) MarkRecoveredRecord(rec *RotationState) error {
+	return st.markRecoveredRecord(rec, false)
+}
+
+// markRecoveredByRecovery is the private verified-recovery path: automatic recovery
+// (AutomaticRecovery) calls it only after it established, by its own observation, a
+// verified healthy workload for every original. It may lift a critical_error record.
+func (st *StateTracker) markRecoveredByRecovery(rec *RotationState) error {
+	return st.markRecoveredRecord(rec, true)
+}
+
+// markRecoveredRecord is the shared snapshot-based writer behind MarkRecoveredRecord
+// (verified=false) and markRecoveredByRecovery (verified=true).
+func (st *StateTracker) markRecoveredRecord(rec *RotationState, verified bool) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	if live := st.liveRecord(rec); !verified && live != nil && live.Status == "critical_error" {
+		return fmt.Errorf("%w: %q", ErrCriticalNotRecoverable, live.RotationID)
+	}
 	live, err := st.liveFor(rec)
 	if err != nil {
 		return err
 	}
-	now := time.Now()
-	tx := st.beginStage()
-	staged := tx.touch(live)
-	staged.Status, staged.LastUpdate = "recovered", now
-	if err := st.commitStage(tx); err != nil {
+	now, err := st.recoverLocked(live, verified)
+	if err != nil {
 		return err
 	}
 	// The caller's snapshot is updated only once the change is committed.
@@ -961,7 +1001,8 @@ func (st *StateTracker) snapshotRecords() []*RotationState {
 
 // MarkRecovered marks a rotation as recovered after automatic recovery completed.
 //
-// Deprecated: use MarkRecoveredID (see CompleteRotation).
+// Deprecated: use MarkRecoveredID (see CompleteRotation). Refuses
+// (ErrCriticalNotRecoverable) when the resolved record is critical_error.
 func (st *StateTracker) MarkRecovered(providerName, secretName, originalContainerID string) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -969,11 +1010,8 @@ func (st *StateTracker) MarkRecovered(providerName, secretName, originalContaine
 	if state == nil {
 		return err
 	}
-	tx := st.beginStage()
-	state = tx.touch(state)
-	state.Status = "recovered"
-	state.LastUpdate = time.Now()
-	return st.commitStage(tx)
+	_, err = st.recoverLocked(state, false)
+	return err
 }
 
 // MarkCriticalError marks a rotation as having a critical error that requires operator intervention.

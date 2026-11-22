@@ -5,8 +5,12 @@ providers:
   dev-vault:
     type: vault
     config:
-      address: http://example.com:8200
-      token: ${VAULT_TOKEN}  # Recommended: Use environment variable
+      # The plugin refuses cleartext http:// to non-loopback hosts; use https
+      # (or http://127.0.0.1:8200 for a local dev server).
+      address: https://vault.example.com:8200
+      # Token auth only. DSO does NOT expand ${VAR} references in dso.yaml:
+      # put the literal token here and keep the file mode 0600/0640.
+      token: REPLACE_WITH_VAULT_TOKEN
       mount: secret
 
 agent:

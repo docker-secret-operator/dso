@@ -10,6 +10,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 Full rationale, options considered, and verification detail for every entry below live in `docs/audit/DECISION_LOG.md` (Decisions 1–33) and `docs/audit/2026-07-29-fresh-audit.md`.
 
+### P0 usability wave (unreleased; not production-qualified)
+
+All changes in this block are covered by Docker-free unit tests only. None has been verified against a real Docker daemon or live systemd; DSO is not production-qualified.
+
+**Added**
+- `docker dso rotate <secret>`: thin wrapper over the same agent call as `docker dso sync --secret`. It does not force a restart when the provider value is unchanged; the forced path remains the REST/WebUI endpoint. Flags `--json`, `--timeout`, `--agent-socket`; exit codes 0/1/14/15/16/17.
+- `docker dso recovery list` and `docker dso recovery explain <rotation-id|journal-key>`: strictly read-only views of unresolved rotation journal records. Exit codes 0/1/20/21/22. No operator override exists.
+
+**Changed**
+- `docker dso system status` reports "running" only when systemd says ActiveState=active and SubState=running; exit codes 0 running, 3 installed-not-running, 4 not installed, 1 unknown (previously printed running whenever `systemctl show` succeeded).
+- `docker dso system setup` no longer builds or downloads plugins and no longer writes the systemd unit. It verifies installed plugins and records hashes in `hashes.txt` (`DSO_PLUGIN_DIR`, `DSO_PLUGIN_HASH_MANIFEST`; flags `--dry-run`, `--replace-manifest`). `docker dso system doctor` is deprecated in favour of `docker dso doctor`.
+- `docker dso config validate` now runs the same validation as the agent loader. `version` and `runtime` are optional; `file` and `env` are valid provider types (`file` accepts only `config.path`; neither accepts `region`/`auth`).
+- Shipped examples under `examples/` corrected to validate and to match the Vault plugin (`config.address/token/mount`, https for non-loopback hosts).
+- Documentation corrected: removed "Production-Ready"/zero-downtime claims, documented the real default rotation strategy (`restart`), that adaptive polling in `internal/polling` is not on the production path (the agent loop backs off 1.5x up to 4x the base interval), that DSO does not expand `${VAR}` in `dso.yaml`, and that the Vault plugin supports static token auth only.
+
+**Fixed**
+- `test/harness`: non-Linux `go vet` failure fixed (test-only).
+- WebUI UI-01 (rotation badge used the oldest event) and UI-02 (a network error was treated as logged out), in `web/` source only.
+
+**Known limitations**
+- Embedded assets under `internal/webui/assets` were NOT regenerated: shipped binaries keep the old UI until `make webui-build` is run on Node 24.
+- The rolling-rotation traffic test (`test/docker/traffic_rotation_test.go`) was changed (test-only); it is unverified until a permitted real-Docker or hosted run.
+- `scripts/install.sh` does not yet write `hashes.txt`; run `docker dso system setup --provider <name>` after installing.
+- A rotation refused by the operation guard currently shows as `no_rotation` in `docker dso rotate`; check `docker dso recovery list`.
+
 ### Security (Milestone 0 post-audit)
 
 - **[M1-REPAIR-PERMS] New `docker dso repair permissions [--dry-run] [--json]`.** A dedicated CLI entry point for the existing non-recursive, descriptor-based permission repair (`REPAIR-STATE-001`, `bootstrap.ApplyDirectoryNoFollow`). It inspects only the known contract paths (`/etc/dso`, `/var/lib/dso`, `/run/dso`, the private ledger directory, the ledger key, the plugin directory), reports current vs expected owner and mode, and (as root) corrects directory owner/mode only. Never recursive, never rewrites `dso.yaml`, never regenerates the ledger key, never restarts the agent; symlinks and files-in-place-of-directories are refused. Exit status: `0` ok, `1` failure/not root, `12` dry-run found required corrections, `13` manual action needed.

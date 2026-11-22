@@ -100,23 +100,23 @@ export function GlobalSearch() {
         type="button"
         data-testid="global-search-trigger"
         onClick={() => setOpen(true)}
-        className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+        className="flex items-center gap-2 rounded-lg border border-border/80 bg-secondary/50 px-3 py-1.5 text-xs text-muted-foreground transition-all hover:bg-secondary hover:border-border hover:text-accent-foreground"
       >
-        <Search className="h-4 w-4" />
+        <Search className="h-3.5 w-3.5" />
         <span>Search</span>
-        <kbd className="ml-2 rounded border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] font-medium">
+        <kbd className="ml-2 rounded border border-border/60 bg-muted/60 px-1.5 py-0.5 text-[10px] font-mono font-medium text-muted-foreground/80">
           ⌘K
         </kbd>
       </button>
 
       {open && (
         <div
-          className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 pt-[15vh]"
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 backdrop-blur-sm pt-[15vh]"
           onClick={() => setOpen(false)}
         >
           <Command
             data-testid="global-search-dialog"
-            className="w-full max-w-lg overflow-hidden rounded-xl border border-border bg-card shadow-2xl"
+            className="w-full max-w-lg overflow-hidden rounded-xl border border-border/80 bg-card/95 shadow-2xl backdrop-blur-md"
             onClick={(e) => e.stopPropagation()}
             loop
           >

@@ -20,7 +20,7 @@ DSO operates in two distinct modes. The correct mode is auto-detected at runtime
 - Secrets fetched from external providers (HashiCorp Vault, AWS, Azure, Huawei) via plugin binaries.
 - A persistent `dso-agent` daemon runs as a systemd service.
 - Activated by: the presence of `/etc/dso/dso.yaml` or `./dso.yaml`.
-- Requires setup via `sudo docker dso system setup`.
+- Requires provider plugins installed from a release (for example `scripts/install.sh`) and recorded with `sudo docker dso system setup --provider <name>`.
 
 **Mode priority order:**
 
@@ -107,11 +107,11 @@ In Cloud Mode, a persistent `dso-agent` systemd service runs on the host. The CL
 
 ## 5. Provider Plugins (Cloud Mode Only)
 
-Cloud Mode uses binary plugins to fetch secrets from external backends. Plugins are installed by `sudo docker dso system setup` and live in `/usr/local/lib/dso/plugins/`.
+Cloud Mode uses binary plugins to fetch secrets from external backends. Plugins are installed from a release archive (for example by `scripts/install.sh`); `sudo docker dso system setup --provider <name>` verifies them and records their hashes in `hashes.txt` in the plugin directory (`$DSO_PLUGIN_DIR`, default `/usr/local/lib/dso/plugins/`). It does not download or build plugins.
 
 | Plugin | Backend | Status |
 |---|---|---|
-| `dso-provider-vault` | HashiCorp Vault (KV v2) | ✅ Fully implemented |
+| `dso-provider-vault` | HashiCorp Vault (KV v2) | Static token auth only; `https` required for non-loopback hosts |
 | `dso-provider-aws` | AWS Secrets Manager | ✅ Fully implemented |
 | `dso-provider-azure` | Azure Key Vault | ✅ Fully implemented |
 | `dso-provider-huawei` | Huawei Cloud CSMS | ✅ Fully implemented |

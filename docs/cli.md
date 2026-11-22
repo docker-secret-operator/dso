@@ -42,7 +42,7 @@ docker dso
     ├── enable             # Enable and start dso-agent service
     ├── disable            # Stop and disable service
     ├── restart            # Restart dso-agent service
-    ├── setup              # Manually install provider plugins
+    ├── setup              # Verify installed plugins and record hashes (does not install)
     └── logs               # View journald logs with filtering
         ├── -f             # Follow logs in real-time
         ├── -n <lines>     # Show last N lines
@@ -319,14 +319,42 @@ sudo docker dso system restart # Apply changes
 docker dso config validate
 ```
 
-Checks:
-- YAML syntax validity
-- Required fields present
-- Version compatibility
-- Provider configuration
-- Size format validity (100Mi, 1Gi, 500MB, etc)
+Runs the same validation the agent applies when it loads the file (`pkg/config`):
+- YAML syntax and schema decoding; unknown keys are rejected
+- `version` and `runtime` are optional; `runtime.mode`, if present, must be `local` or `agent`
+- Providers: type must be `aws`, `azure`, `huawei`, `vault`, `file` or `env`. `file` accepts only `config.path` (default `/etc/dso/secrets`); `env` accepts no config. Neither accepts `region` or `auth`.
+- Secrets: name, injection type/path/UID/GID, rotation strategy, provider reference
+- WebUI credentials when the WebUI is enabled
+- Docker socket presence (`DOCKER_HOST`, or `/var/run/docker.sock`)
+
+Provider credentials and connectivity are not checked; use `docker dso doctor`. DSO does not expand `${VAR}` references in `dso.yaml`.
 
 Exit code 0 = valid, non-zero = errors with details.
+
+---
+
+## Rotate and Recovery
+
+### Rotate one secret
+```bash
+docker dso rotate <secret> [--json] [--timeout 30s] [--agent-socket /run/dso/dso.sock]
+```
+
+A thin wrapper over the same agent call as `docker dso sync --secret <name>` (`internal/cli/rotate.go`). The agent fetches the secret and, **only when the provider value differs from the one it last applied**, dispatches a rotation through its normal engine. It does not force a restart when the value is unchanged (`no_rotation`). The only forced path is the REST/WebUI endpoint `POST /api/secrets/{name}/rotate`. `rotated: true` means a rotation was started; the outcome is reported asynchronously (`docker dso logs`, `docker dso watch`, WebUI). A rotation refused by the operation guard (an unresolved recovery record) currently also appears as `no_rotation`; check `docker dso recovery list`. `DSO_SOCKET_PATH` overrides the default socket.
+
+Exit codes: `0` reconciled (rotated or unchanged), `1` usage/other failure, `14` agent socket unreachable, `15` no such secret in the agent config, `16` agent error or timeout, `17` IPC authorization refused.
+
+### Inspect recovery records (read-only)
+```bash
+docker dso recovery list [--json] [--state-dir /var/lib/dso/state]
+docker dso recovery explain <rotation-id|journal-key> [--json] [--state-dir ...]
+```
+
+Strictly read-only (`internal/cli/recovery.go`, `internal/recoveryview`): the journal is opened read-only and never quarantined, migrated or modified; no Docker resource is touched. There is no operator override command, and editing the journal by hand is not a supported recovery path. `blocks_new_rotations` is `yes` (critical_error), `possibly` (in_progress: blocks only if inherited from a previous agent process and not resolved) or `no` (rollback_required, unrecognized statuses).
+
+Exit codes: `0` nothing blocks, `1` usage/other failure, `20` a record blocks or may block new rotations, `21` journal could not be inspected, `22` (explain only) no record with that id/key.
+
+See [Manual Recovery Runbook](operations/MANUAL-RECOVERY-RUNBOOK.md) and [Real-process crash tests](testing/REAL-PROCESS-CRASH-TESTS.md).
 
 ---
 
@@ -339,10 +367,9 @@ Manage the dso-agent systemd service (agent mode only).
 docker dso system status
 ```
 
-Shows:
-- Service running/stopped state
-- Enabled/disabled state
-- Recent log lines
+Read-only; root not required; no `--json`. Reports systemd LoadState, ActiveState, SubState and UnitFileState. The service is "running" only when ActiveState=`active` and SubState=`running`.
+
+Exit status: `0` running, `3` installed but not running, `4` not installed, `1` state could not be determined (systemd unavailable, permission denied, unexpected error).
 - Last activity timestamp
 
 ### Enable Service
@@ -1078,75 +1105,38 @@ docker dso diff my-production-stack
 
 ### `docker dso system setup`
 
-**Install and activate Cloud Mode infrastructure.**
+**Verify installed provider plugins and record their hashes.**
 
-Downloads provider plugin binaries from GitHub Releases, validates SHA256 checksums, installs them to `/usr/local/lib/dso/plugins/`, writes the systemd service unit, enables, and starts the `dso-agent` service. After completion, verifies the service is `active` via `systemctl is-active`.
-
-**Must be run as root (`sudo`).**
-**Linux only** (systemd required).
+Checks that the requested provider plugins are installed in the plugin directory and writes their SHA-256 hashes to the plugin hash manifest (`hashes.txt`), which the agent requires before it launches a plugin. It does **not** download or build plugins, write or start the systemd unit, or need a Go toolchain. Plugins must already be installed from a release archive (for example with `scripts/install.sh`).
 
 #### Usage
 
 ```bash
-sudo docker dso system setup
+sudo docker dso system setup --provider vault [--provider aws ...] [--dry-run] [--replace-manifest]
 ```
 
-#### What It Does
+| Flag | Meaning |
+|---|---|
+| `--provider` | Plugin(s) to verify: `aws`, `azure`, `vault`, `huawei` (repeatable or comma-separated) |
+| `--dry-run` | Report what would be recorded without writing the manifest |
+| `--replace-manifest` | Overwrite manifest entries whose recorded hash differs from the installed binary |
 
-1. Creates `/etc/dso/` config directory
-2. Writes `/etc/systemd/system/dso-agent.service`
-3. Downloads plugin tarball from GitHub Releases matching current binary version
-4. Validates SHA256 checksum
-5. Extracts plugins to `/usr/local/lib/dso/plugins/`
-6. Runs `--version` on each plugin binary to confirm executability
-7. Runs `systemctl daemon-reload && enable && restart`
-8. Confirms `systemctl is-active dso-agent`
-9. Performs atomic rollback on any failure
+- Plugin directory: `$DSO_PLUGIN_DIR`, default `/usr/local/lib/dso/plugins` (non-root no longer falls back to `~/.dso/plugins`).
+- Manifest: `$DSO_PLUGIN_HASH_MANIFEST`, default `<plugin directory>/hashes.txt`.
+- Exit status: `0` when every requested plugin is installed and the manifest is written (or would be, with `--dry-run`); `1` otherwise. Nothing is written when a requested plugin is missing or invalid.
+- The manifest pins the binaries currently on disk; it does not prove where they came from. If an existing entry has a different hash (for example after installing a newer release) the command refuses unless `--replace-manifest` is given.
 
-#### Examples
+> **Known limitation:** `scripts/install.sh` does not yet write `hashes.txt`, so `system setup` is the step that creates it after an install.
 
-```bash
-# Initial Cloud Mode setup
-sudo docker dso system setup
-
-# After setup, run your stack
-docker dso up
-```
-
-#### Output
-
-```
-[DSO] Starting Cloud Mode setup...
-[DSO] Creating /etc/dso...
-[DSO] Writing systemd service to /etc/systemd/system/dso-agent.service...
-[DSO] Downloading plugin tarball from https://github.com/.../dso-plugins-linux-amd64-latest.tar.gz...
-[DSO] Validating plugin integrity (SHA256)...
-[DSO] Extracting plugins to /usr/local/lib/dso/plugins/...
-[DSO] Plugins verified: aws, azure, vault, huawei
-[DSO] Running: systemctl daemon-reload
-[DSO] Running: systemctl enable dso-agent
-[DSO] Running: systemctl restart dso-agent
-[DSO] Verifying dso-agent service status...
-
-[DSO] ✅ Cloud mode configured successfully.
-       Agent:   running (dso-agent.service)
-       Plugins: installed to /usr/local/lib/dso/plugins
-       Monitor: journalctl -u dso-agent -f
-```
-
-#### Mode Compatibility
-
-| Cloud Mode | Local Mode | Requires Root | Requires Config |
-|---|---|---|---|
-| ✅ Sets up Cloud | ❌ No | ✅ Yes (`sudo`) | No |
-
-> **Note:** Cannot install if `version = "dev"` (local builds). Use a release binary.
+Source: `internal/cli/utils.go`; flags and behaviour: `docker dso system setup --help`.
 
 ---
 
 ### `docker dso system doctor`
 
 **Diagnose the DSO installation and runtime environment (read-only).**
+
+**Deprecated: use `docker dso doctor`** (this alias runs the same checks; the output below is from the older implementation).
 
 Checks the binary, effective UID, mode detection, config file, vault file, systemd service status, and all provider plugin paths + executability. Produces a tabular report.
 
@@ -1446,7 +1436,7 @@ docker dso up
 curl -fsSL ... | sudo bash
 
 # 2. Configure Cloud Mode
-sudo docker dso system setup
+sudo docker dso system setup --provider <name>   # plugins must already be installed (install.sh)
 
 # 3. Create /etc/dso/dso.yaml (with your provider config)
 # 4. Deploy

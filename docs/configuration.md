@@ -45,9 +45,10 @@ A map of named provider configurations. Each entry declares a backend type and i
 providers:
   vault-prod:
     type: vault
-    address: https://vault.example.com:8200
-    token: ${VAULT_TOKEN}
-    mount: secret
+    config:
+      address: https://vault.example.com:8200   # https required for non-loopback hosts
+      token: s.xxxxxxxxxxxx                     # literal; DSO does not expand ${VAR} in dso.yaml
+      mount: secret
 
   aws-east:
     type: aws
@@ -119,9 +120,10 @@ targets:
 providers:
   vault-prod:
     type: vault
-    address: https://vault.example.com:8200
-    token: ${VAULT_TOKEN}
-    mount: secret
+    config:
+      address: https://vault.example.com:8200   # https required for non-loopback hosts
+      token: s.xxxxxxxxxxxx                     # literal; DSO does not expand ${VAR} in dso.yaml
+      mount: secret
 
 secrets:
   - name: prod/db_password

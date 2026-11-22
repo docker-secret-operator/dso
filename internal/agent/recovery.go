@@ -118,6 +118,10 @@ type AutomaticRecovery struct {
 	// version can be shown. nil means "cannot be shown" (the rollback then never claims
 	// an application-level recovery and leaves the record blocked).
 	PreviousVersion PreviousVersionSource
+
+	// mutations notes every mutating Docker request before it is issued (A-06b, see
+	// recovery_observe.go).
+	mutations mutationLog
 }
 
 // SetOwnerID wires this agent's dso.owner identity into the recovery/cleanup
@@ -173,6 +177,10 @@ type recoveryTimings struct {
 	// minStableRunning is how long a holder WITHOUT a HEALTHCHECK must have been
 	// running before "running" is accepted as evidence it is serving.
 	minStableRunning time.Duration
+	// observeTimeout bounds each recovery READ (inspect/list) independently of the
+	// parent context (A-06b). Zero means defaultObserveTimeout. Mutating calls are
+	// never given a per-call deadline.
+	observeTimeout time.Duration
 }
 
 var defaultRecoveryTimings = recoveryTimings{healthWait: 20 * time.Second, minStableRunning: 30 * time.Second}
@@ -279,23 +287,68 @@ func (ar *AutomaticRecovery) recoverSingleRotation(ctx context.Context, rotation
 		manual = func(reason string, preserved []string) { inner(reason+"; "+note, preserved) }
 	}
 
+	// D-H (A-06b): from here on a parent context that is done stops processing this
+	// record for this pass and leaves it completely unchanged: no journal write at all.
+	// This applies to this journal-backed container flow only; executeRollback (N21)
+	// keeps its own rule (every error, cancellation included, escalates).
+	standDown := func(why string) {
+		logger.Warn("Recovery stood down for this record: it is left unchanged and re-observed on the next pass",
+			zap.String("reason", why))
+	}
+	cancelled := func(where string) bool {
+		if ctx.Err() == nil {
+			return false
+		}
+		standDown("recovery cancelled during " + where)
+		return true
+	}
+	escalate := func(reason string, preserved []string) {
+		if cancelled("escalation") {
+			return
+		}
+		manual(reason, preserved)
+	}
+
+	// Phase 1a: observe every original before any mutation is issued. An incomplete
+	// observation (unobservable or cancelled) issues no mutation and resolves nothing.
+	observed := make([]containerObservation, len(ids))
+	for i, id := range ids {
+		obs := ar.observeContainer(ctx, id)
+		switch obs.outcome {
+		case obsCancelled:
+			standDown("recovery cancelled while observing original " + shortID(id))
+			return
+		case obsUnobservable:
+			standDown("original container " + shortID(id) + " could not be observed (" + errText(obs.err) + "): no mutation issued")
+			return
+		}
+		observed[i] = obs
+	}
+
+	// Phase 1b: act on the complete observations.
 	var preserved []string
 	allResolved := true
-	for _, id := range ids {
-		insp, err := ar.cli.ContainerInspect(ctx, id)
-		if err != nil {
-			// Original gone. With a journal this is only "completed" when the swap was
-			// committed AND the journalled candidate now holds the real name healthy:
-			// the original was retired on purpose.
-			if ar.originalRetiredByCommittedRotation(ctx, rotation, id) {
-				logger.Info("Original container was retired by a committed rotation; the journalled candidate serves",
-					zap.String("original_id", shortID(id)), zap.String("service", rotation.ServiceID))
-				continue
+	originalGone := func(id string, err error) {
+		// Original gone. With a journal this is only "completed" when the swap was
+		// committed AND the journalled candidate now holds the real name healthy:
+		// the original was retired on purpose.
+		if ar.originalRetiredByCommittedRotation(ctx, rotation, id) {
+			logger.Info("Original container was retired by a committed rotation; the journalled candidate serves",
+				zap.String("original_id", shortID(id)), zap.String("service", rotation.ServiceID))
+			return
+		}
+		// Otherwise this is the dangerous case.
+		logger.Warn("Original container not found", zap.String("original_id", shortID(id)), zap.Error(err))
+		allResolved = false
+		preserved = append(preserved, shortID(id)+"(missing)")
+	}
+	for i, id := range ids {
+		insp, present, _ := observed[i].value()
+		if !present {
+			originalGone(id, observed[i].err)
+			if cancelled("the original-gone check of " + shortID(id)) {
+				return
 			}
-			// Otherwise this is the dangerous case.
-			logger.Warn("Original container not found", zap.String("original_id", shortID(id)), zap.Error(err))
-			allResolved = false
-			preserved = append(preserved, shortID(id)+"(missing)")
 			continue
 		}
 		name := strings.TrimPrefix(insp.Name, "/")
@@ -304,7 +357,7 @@ func (ar *AutomaticRecovery) recoverSingleRotation(ctx context.Context, rotation
 			labels = insp.Config.Labels
 		}
 		if !ar.ownedByMe(labels) {
-			manual("original container "+shortID(id)+" is not owned by this agent (ownership mismatch)", []string{shortID(id)})
+			escalate("original container "+shortID(id)+" is not owned by this agent (ownership mismatch)", []string{shortID(id)})
 			return
 		}
 		base, _, isArtifact := artifactBase(name)
@@ -312,22 +365,49 @@ func (ar *AutomaticRecovery) recoverSingleRotation(ctx context.Context, rotation
 			base = name
 		}
 
-		ok, why := ar.ensureHolder(ctx, logger, base, id, insp.State != nil && !insp.State.Running && !isArtifact)
-		if !ok {
+		verdict, why := ar.ensureHolder(ctx, logger, rotation.RotationID, base, id, insp.State != nil && !insp.State.Running && !isArtifact)
+		switch verdict {
+		case holderCancelled:
+			standDown(why)
+			return
+		case holderEscalate:
+			escalate(why, nil)
+			return
+		case holderOriginalGone:
+			originalGone(id, errors.New(why))
+			if cancelled("the original-gone check of " + shortID(id)) {
+				return
+			}
+		case holderNotProven:
 			allResolved = false
 			preserved = append(preserved, base+"("+why+")")
-			continue
 		}
 	}
 
 	// Retire redundant artifacts (only those with a verified healthy holder).
+	if cancelled("the step before artifact retirement") {
+		return
+	}
 	removed, kept := ar.retireSafeArtifacts(ctx, logger)
+	if cancelled("artifact retirement") {
+		return
+	}
 	// Artifacts of THIS rotation's service that had to be preserved (live routing
 	// unknown, journal does not authorise, holder not proven) leave the rotation
 	// unresolved: the operator must be told, not shown "recovered".
 	relevant := map[string]bool{rotation.ServiceID: rotation.ServiceID != ""}
+	relevantComplete := true
 	for _, id := range ids {
-		if insp, err := ar.cli.ContainerInspect(ctx, id); err == nil {
+		obs := ar.observeContainer(ctx, id)
+		switch obs.outcome {
+		case obsCancelled:
+			standDown("recovery cancelled while re-observing original " + shortID(id))
+			return
+		case obsUnobservable:
+			relevantComplete = false
+			continue
+		}
+		if insp, present, _ := obs.value(); present {
 			if b, _, ok := artifactBase(strings.TrimPrefix(insp.Name, "/")); ok {
 				relevant[b] = true
 			} else {
@@ -343,14 +423,29 @@ func (ar *AutomaticRecovery) recoverSingleRotation(ctx context.Context, rotation
 	}
 
 	if !allResolved {
-		manual("no verified healthy workload could be established for every original container", preserved)
+		escalate("no verified healthy workload could be established for every original container", preserved)
+		return
+	}
+	if !relevantComplete {
+		// Never resolved on an incomplete observation.
+		standDown("an original container could not be re-observed after artifact retirement")
+		return
+	}
+	if cancelled("the step before resolving the record") {
 		return
 	}
 	logger.Info("Recovery complete: a verified healthy workload exists for every service", zap.Int("artifacts_removed", removed))
-	if err := ar.st.MarkRecoveredRecord(rotation); err != nil {
+	if err := ar.st.markRecoveredByRecovery(rotation); err != nil {
 		logger.Error("Failed to mark rotation as recovered", zap.Error(err))
 	}
 	ar.emitRecoveryEvent(notify.RecoverySucceeded, rotation, nil)
+}
+
+func errText(err error) string {
+	if err == nil {
+		return "no error"
+	}
+	return err.Error()
 }
 
 // originalRetiredByCommittedRotation reports whether a missing original is
@@ -394,20 +489,75 @@ func (ar *AutomaticRecovery) recoverInterruptedSignal(logger *zap.Logger, rec *R
 		"; no automatic re-delivery or re-signal was attempted; verify the secret files and reload or restart the container", nil)
 }
 
+// holderVerdict is the outcome of ensureHolder.
+type holderVerdict int
+
+const (
+	// holderOK: a verified healthy owned container holds the real name.
+	holderOK holderVerdict = iota
+	// holderNotProven: no verified healthy holder (preserve; the record escalates).
+	holderNotProven
+	// holderOriginalGone: the start of the original returned an error and the
+	// re-observation found the original absent ("original gone" handling).
+	holderOriginalGone
+	// holderEscalate: escalate now with the returned message, no preservation claim,
+	// and issue no further mutation for this record.
+	holderEscalate
+	// holderCancelled: the parent context is done; leave the record unchanged (D-H).
+	holderCancelled
+)
+
 // ensureHolder makes sure a verified healthy container holds the real name
 // `base`. If the original is stopped AND still carries its real name, it is
 // started (automatic rollback); a stopped original that was renamed away is never
 // auto-started (a replacement likely holds the name and ports: that would create
-// a duplicate). Returns false with a short reason when no healthy holder exists.
-func (ar *AutomaticRecovery) ensureHolder(ctx context.Context, logger *zap.Logger, base, originalID string, originalStoppedUnderRealName bool) (bool, string) {
+// a duplicate). Returns holderNotProven with a short reason when no healthy holder
+// exists.
+//
+// A-06b: the start is noted before it is issued. An ordinary error from it is
+// ambiguous (it may have been applied), so the original is re-observed: running and
+// owned means the start took effect; present but not running is an observed
+// "restart failed"; absent is the original-gone case; a re-observation that is itself
+// unobservable escalates (the start may have been applied, nothing is claimed).
+func (ar *AutomaticRecovery) ensureHolder(ctx context.Context, logger *zap.Logger, rotationID, base, originalID string, originalStoppedUnderRealName bool) (holderVerdict, string) {
 	if originalStoppedUnderRealName {
+		if ctx.Err() != nil {
+			return holderCancelled, "recovery cancelled before starting original " + shortID(originalID)
+		}
 		logger.Warn("Original container is stopped under its real name; starting it (rollback)", zap.String("original_id", shortID(originalID)))
-		if err := ar.cli.ContainerStart(ctx, originalID, container.StartOptions{}); err != nil {
-			return false, "restart failed"
+		ar.noteMutation(logger, "start", originalID, rotationID)
+		err := ar.cli.ContainerStart(ctx, originalID, container.StartOptions{})
+		switch classifyMutation(ctx, err) {
+		case mutationCancelled:
+			return holderCancelled, "recovery cancelled while starting original " + shortID(originalID)
+		case mutationAmbiguous:
+			logger.Warn("Starting the original returned an error; re-observing it to establish the outcome",
+				zap.String("original_id", shortID(originalID)), zap.Error(err))
+			obs := ar.observeContainer(ctx, originalID)
+			switch {
+			case obs.outcome == obsCancelled:
+				return holderCancelled, "recovery cancelled while re-observing original " + shortID(originalID) + " after a failed start"
+			case obs.outcome == obsUnobservable:
+				return holderEscalate, "start of original container " + shortID(originalID) + " returned an error (" + err.Error() +
+					") and its state could not be re-observed (" + errText(obs.err) + "): the start may have been applied; no further action was taken; verify the containers of " + base
+			case !obs.present:
+				return holderOriginalGone, "original disappeared after a failed start (" + err.Error() + ")"
+			case !obs.running():
+				return holderNotProven, "restart failed"
+			case obs.insp.Config == nil || !ar.ownedByMe(obs.insp.Config.Labels):
+				return holderNotProven, "restart failed (re-observed container is not owned by this agent)"
+			}
+			logger.Info("The original is running after the start error: the start took effect", zap.String("original_id", shortID(originalID)))
 		}
 	}
 	ok, why := ar.holderHealthy(ctx, base, "")
-	return ok, why
+	if ok {
+		return holderOK, ""
+	}
+	if ctx.Err() != nil {
+		return holderCancelled, "recovery cancelled while verifying the holder of " + base
+	}
+	return holderNotProven, why
 }
 
 // holderHealthy reports whether an owned container named exactly `base` is
@@ -428,8 +578,12 @@ func (ar *AutomaticRecovery) holderState(ctx context.Context, base, excludeID st
 	// container the journal names as a CANDIDATE that has not been acknowledged as
 	// ready (started, healthy, file-secret probe passed) is never accepted as the
 	// holder, however long it has been running or whatever its HEALTHCHECK says.
-	insp, err := ar.cli.ContainerInspect(ctx, id)
-	if err != nil {
+	obs := ar.observeContainer(ctx, id)
+	if obs.outcome == obsCancelled {
+		return "", false, "cancelled"
+	}
+	insp, present, complete := obs.value()
+	if !complete || !present {
 		return "", false, "name holder could not be re-inspected"
 	}
 	var labels map[string]string
@@ -505,8 +659,15 @@ func (ar *AutomaticRecovery) holderStateRaw(ctx context.Context, base, excludeID
 	t := ar.timings()
 	deadline := time.Now().Add(t.healthWait)
 	for {
-		insp, err := ar.cli.ContainerInspect(ctx, base)
-		if err != nil {
+		obs := ar.observeContainer(ctx, base)
+		switch obs.outcome {
+		case obsCancelled:
+			return "", false, "cancelled"
+		case obsUnobservable:
+			return "", false, "the holder of the real name could not be observed"
+		}
+		insp, present, _ := obs.value()
+		if !present {
 			return "", false, "no container holds the real name"
 		}
 		if excludeID != "" && insp.ID == excludeID {
@@ -715,8 +876,8 @@ func artifactBase(cleanName string) (base, kind string, ok bool) {
 type keptArtifact struct{ base, text string }
 
 func (ar *AutomaticRecovery) retireSafeArtifacts(ctx context.Context, logger *zap.Logger) (removed int, preserved []keptArtifact) {
-	list, err := ar.cli.ContainerList(ctx, container.ListOptions{All: true})
-	if err != nil {
+	list, listed, err := ar.observeContainerList(ctx, container.ListOptions{All: true})
+	if listed != obsObserved {
 		logger.Error("Failed to list containers for artifact retirement; nothing removed", zap.Error(err))
 		return 0, nil
 	}
@@ -725,6 +886,12 @@ func (ar *AutomaticRecovery) retireSafeArtifacts(ctx context.Context, logger *za
 		byID[c.ID] = c
 	}
 	for _, c := range list {
+		if ctx.Err() != nil {
+			// No cancellation contract exists for this non-journaled sweep: it only stops
+			// issuing further work. Everything not yet examined stays as it is.
+			logger.Warn("Artifact retirement stopped: recovery cancelled", zap.Error(ctx.Err()))
+			return removed, preserved
+		}
 		for _, n := range c.Names {
 			cleanName := strings.TrimPrefix(n, "/")
 			base, _, isArtifact := artifactBase(cleanName)
@@ -750,8 +917,9 @@ func (ar *AutomaticRecovery) retireSafeArtifacts(ctx context.Context, logger *za
 				break
 			}
 			// Re-verify identity right before the destructive step.
-			insp, ierr := ar.cli.ContainerInspect(ctx, c.ID)
-			if ierr != nil || strings.TrimPrefix(insp.Name, "/") != cleanName || insp.Config == nil || !ar.ownedByMe(insp.Config.Labels) {
+			pre := ar.observeContainer(ctx, c.ID)
+			insp, present, complete := pre.value()
+			if !complete || !present || strings.TrimPrefix(insp.Name, "/") != cleanName || insp.Config == nil || !ar.ownedByMe(insp.Config.Labels) {
 				preserved = append(preserved, keptArtifact{base, cleanName + "(identity changed)"})
 				break
 			}
@@ -762,8 +930,30 @@ func (ar *AutomaticRecovery) retireSafeArtifacts(ctx context.Context, logger *za
 			logger.Info("Retiring redundant rotation artifact (a verified healthy workload holds the real name)",
 				zap.String("container_id", shortID(c.ID)), zap.String("container_name", cleanName))
 			_ = faultinject.Hit("recovery:before_retire_artifact")
-			_ = ar.cli.ContainerStop(ctx, c.ID, container.StopOptions{})
+			ar.noteMutation(logger, "stop", c.ID, "")
+			if serr := ar.cli.ContainerStop(ctx, c.ID, container.StopOptions{}); serr != nil {
+				gone, keep := ar.afterFailedArtifactStop(ctx, logger, c.ID, cleanName, base, serr)
+				if gone {
+					removed++
+					break
+				}
+				if keep != "" {
+					logger.Warn("Preserving rotation artifact after a failed stop",
+						zap.String("container_id", shortID(c.ID)), zap.String("container_name", cleanName), zap.String("reason", keep))
+					preserved = append(preserved, keptArtifact{base, cleanName + "(" + keep + ")"})
+					break
+				}
+				// Re-observed stopped, identity and ownership unchanged, holder healthy.
+			}
+			ar.noteMutation(logger, "remove", c.ID, "")
 			if rerr := ar.cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true}); rerr != nil {
+				// The removal may have been applied anyway: report what Docker shows.
+				if post := ar.observeContainer(ctx, c.ID); post.outcome == obsObserved && !post.present {
+					logger.Info("Artifact removal returned an error but the artifact is gone",
+						zap.String("container_id", shortID(c.ID)), zap.Error(rerr))
+					removed++
+					break
+				}
 				logger.Warn("Failed to remove artifact", zap.String("container_id", shortID(c.ID)), zap.Error(rerr))
 				preserved = append(preserved, keptArtifact{base, cleanName + "(removal failed)"})
 			} else {
@@ -774,6 +964,38 @@ func (ar *AutomaticRecovery) retireSafeArtifacts(ctx context.Context, logger *za
 		}
 	}
 	return removed, preserved
+}
+
+// afterFailedArtifactStop re-observes an artifact whose ContainerStop returned an
+// error (A-06b). gone: the artifact is absent (count it as retired). keep != "": the
+// artifact must be preserved for the given reason. Neither: it was re-observed
+// STOPPED and every pre-remove check (identity, ownership, holder healthy) passed
+// again, so removal may proceed. An artifact that is still running (or not confirmed
+// stopped) is NEVER removed: the removal uses Force and would kill it.
+func (ar *AutomaticRecovery) afterFailedArtifactStop(ctx context.Context, logger *zap.Logger, id, cleanName, base string, stopErr error) (gone bool, keep string) {
+	logger.Warn("Stopping a rotation artifact returned an error; re-observing it before anything else",
+		zap.String("container_id", shortID(id)), zap.String("container_name", cleanName), zap.Error(stopErr))
+	obs := ar.observeContainer(ctx, id)
+	switch {
+	case obs.outcome == obsCancelled:
+		return false, "stop failed; recovery cancelled before its outcome was observed"
+	case obs.outcome == obsUnobservable:
+		return false, "stop failed and its outcome could not be observed"
+	case !obs.present:
+		return true, ""
+	case obs.running():
+		return false, "still running after a failed stop"
+	case !obs.stopped():
+		return false, "not confirmed stopped after a failed stop"
+	}
+	insp := obs.insp
+	if strings.TrimPrefix(insp.Name, "/") != cleanName || insp.Config == nil || !ar.ownedByMe(insp.Config.Labels) {
+		return false, "identity changed"
+	}
+	if again, why := ar.holderHealthy(ctx, base, id); !again {
+		return false, why
+	}
+	return false, ""
 }
 
 // ValidateStateOnStartup validates the state file and detects corruption.
@@ -793,8 +1015,8 @@ func (ar *AutomaticRecovery) ValidateStateOnStartup(ctx context.Context) bool {
 		zap.Int("pending_rotations", len(pending)))
 
 	// Try to list containers; if Docker is unreachable, we can't validate
-	_, err := ar.cli.ContainerList(ctx, container.ListOptions{All: true})
-	if err != nil {
+	_, outcome, err := ar.observeContainerList(ctx, container.ListOptions{All: true})
+	if outcome != obsObserved {
 		ar.logger.Warn("Cannot validate state: Docker is unreachable",
 			zap.Error(err))
 		// Don't consider this as state corruption; Docker might be temporarily slow

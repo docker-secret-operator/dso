@@ -188,21 +188,21 @@ To set up a local development environment for DSO:
 ### 1. Quick Development Loop
 To rapidly iterate on configuration schema or CLI features:
 ```bash
-go build -o docker-dso ./cmd/docker-dso
-./docker-dso validate -c examples/dso-minimal.yaml
+go build -o dso ./cmd/dso
+./dso config validate -c examples/dso-minimal.yaml
 ```
 This loop ensures your core logic and schema mappings are correct without the overhead of the full plugin installation.
 
 ### 2. Run Locally
 You can run the Agent directly from the source for testing:
 ```bash
-go run cmd/docker-dso/main.go agent --config examples/dso-minimal.yaml
+go run ./cmd/dso agent --config examples/dso-minimal.yaml
 ```
 
 ### 3. Test Configuration Changes
 Before deploying your changes, use the validation logic to sanity check your schema:
 ```bash
-go run cmd/docker-dso/main.go validate -c your-test-config.yaml
+go run ./cmd/dso config validate -c your-test-config.yaml
 ```
 
 ### 3. Add a Secret Provider

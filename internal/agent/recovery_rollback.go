@@ -143,8 +143,10 @@ func (ar *AutomaticRecovery) planRollback(ctx context.Context, rec *RotationStat
 	base, origID := rec.ServiceID, ids[0]
 
 	// (2) original positively identified
-	insp, err := ar.cli.ContainerInspect(ctx, origID)
-	if err != nil || insp.ContainerJSONBase == nil || insp.State == nil || insp.Config == nil {
+	// Reads use the bounded observation primitive (A-06b); anything but a complete
+	// observation of a present container refuses exactly as before.
+	insp, present, complete := ar.observeContainer(ctx, origID).value()
+	if !complete || !present || insp.ContainerJSONBase == nil || insp.State == nil || insp.Config == nil {
 		return nil, true, "the original container " + shortID(origID) + " is missing or unreadable: no rollback target"
 	}
 	if !ar.ownedByMe(insp.Config.Labels) {
@@ -166,8 +168,8 @@ func (ar *AutomaticRecovery) planRollback(ctx context.Context, rec *RotationStat
 	}
 
 	// the replacement(s)
-	list, err := ar.cli.ContainerList(ctx, container.ListOptions{All: true})
-	if err != nil {
+	list, listed, _ := ar.observeContainerList(ctx, container.ListOptions{All: true})
+	if listed != obsObserved {
 		return nil, true, "containers cannot be listed"
 	}
 	plan = &rollbackPlan{base: base, originalID: origID, originalName: oname, originalRun: insp.State.Running, originalLabels: insp.Config.Labels}
@@ -205,8 +207,8 @@ func (ar *AutomaticRecovery) planRollback(ctx context.Context, rec *RotationStat
 		return nil, true, "several containers match as this operation's candidate (ambiguous)"
 	}
 	if len(matches) == 1 {
-		ci, err := ar.cli.ContainerInspect(ctx, matches[0].ID)
-		if err != nil || ci.ContainerJSONBase == nil || ci.State == nil {
+		ci, present, complete := ar.observeContainer(ctx, matches[0].ID).value()
+		if !complete || !present || ci.ContainerJSONBase == nil || ci.State == nil {
 			return nil, true, "the candidate container cannot be inspected"
 		}
 		plan.candidate = &rollbackCandidate{id: matches[0].ID, name: strings.TrimPrefix(ci.Name, "/"), running: ci.State.Running}

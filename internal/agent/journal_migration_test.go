@@ -220,12 +220,22 @@ func TestMigration_DuplicateIdentities(t *testing.T) {
 		if _, blocked := newJournalGuard(st).RotationBlocked("svc"); !blocked {
 			t.Fatal("the unresolved duplicate no longer blocks")
 		}
+		// Amended 2026-11-21 (owner-authorized S4a edit E-2, A-06a): the public writer
+		// MarkRecoveredRecord no longer lifts a critical_error record
+		// (ErrCriticalNotRecoverable, record unchanged); the slot addressing is asserted
+		// through the private verified-recovery path, the only writer that may lift it.
 		for _, r := range st.snapshotRecords() {
 			if !strings.Contains(r.Detail, "operator review required") {
 				t.Fatalf("not marked for operator review: %+v", r)
 			}
 			if r.Status == "critical_error" {
-				if err := st.MarkRecoveredRecord(r); err != nil {
+				if err := st.MarkRecoveredRecord(r); !errors.Is(err, ErrCriticalNotRecoverable) {
+					t.Fatalf("public writer over the preserved critical_error record = %v, want ErrCriticalNotRecoverable", err)
+				}
+				if _, blocked := newJournalGuard(st).RotationBlocked("svc"); !blocked {
+					t.Fatal("a refused public write changed the preserved record")
+				}
+				if err := st.markRecoveredByRecovery(r); err != nil {
 					t.Fatalf("recovery cannot resolve the preserved record by its own slot: %v", err)
 				}
 			}

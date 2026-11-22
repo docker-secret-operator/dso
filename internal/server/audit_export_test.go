@@ -99,3 +99,59 @@ func TestAuditStatus_ReportsSinkAndFailuresWithoutVerifying(t *testing.T) {
 		t.Fatalf("anonymous: %d", anon.Code)
 	}
 }
+
+func TestAuditVerify_OutcomesAndAuth(t *testing.T) {
+	audit.SetDurable(nil)
+	s := newWebUIServer(t, hardeningToken)
+
+	verifyCall := func() map[string]interface{} {
+		req := httptest.NewRequest(http.MethodGet, "/api/audit/verify", nil)
+		req.Header.Set("Authorization", "Bearer "+hardeningToken)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("verify code = %d", w.Code)
+		}
+		var m map[string]interface{}
+		if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+
+	// 1. When sink is disabled -> unavailable
+	if m := verifyCall(); m["status"] != "unavailable" {
+		t.Fatalf("expected unavailable, got: %v", m)
+	}
+
+	// 2. Anonymous access is 401
+	anon := httptest.NewRecorder()
+	s.ServeHTTP(anon, httptest.NewRequest(http.MethodGet, "/api/audit/verify", nil))
+	if anon.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for anonymous verify, got %d", anon.Code)
+	}
+
+	// 3. When sink is enabled with valid chain -> verified
+	p := filepath.Join(t.TempDir(), "audit.jsonl")
+	d, err := audit.OpenDurable(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit.SetDurable(d)
+	t.Cleanup(func() { audit.SetDurable(nil); _ = d.Close() })
+	_ = d.Append("manual_rotation_triggered", "token:ab12cd34", "", "db", "", "success")
+	_ = d.Append("auth_login", "operator", "", "", "", "success")
+
+	m := verifyCall()
+	if m["status"] != "verified" || m["record_count"].(float64) != 2 || m["tip_seq"].(float64) != 2 {
+		t.Fatalf("expected verified 2 records, got: %v", m)
+	}
+
+	// 4. Tampered file -> integrity_failure
+	b, _ := os.ReadFile(p)
+	_ = os.WriteFile(p, []byte(strings.Replace(string(b), `"status":"success"`, `"status":"failure"`, 1)), 0o600)
+	mTampered := verifyCall()
+	if mTampered["status"] != "integrity_failure" {
+		t.Fatalf("expected integrity_failure, got: %v", mTampered)
+	}
+}
