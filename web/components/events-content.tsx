@@ -14,7 +14,6 @@ import {
   ChevronDown,
   ChevronRight,
   KeyRound,
-  RefreshCcw,
   Search,
   ShieldCheck,
   X,
@@ -31,6 +30,7 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ProviderIcon } from '@/components/provider-icon'
+import { PageContainer, PageHeader, RefreshControl } from '@/components/page-header'
 import { cn } from '@/lib/utils'
 
 type SortKey = 'timestamp' | 'event_type' | 'status' | 'resource'
@@ -338,66 +338,52 @@ function RelativeTime({ iso }: { iso: string }) {
               })
             }
 
-            return (
-                  <div className="w-full max-w-[1440px] mx-auto px-6 lg:px-8 py-6 space-y-6">
-                    {/* Page Header */}
-                    <header className="space-y-4 border-b border-border/70 pb-5">
-                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2.5">
-                            <h1 className="text-2xl font-bold tracking-tight text-foreground">Events</h1>
-                            <span className="rounded-md border border-border/60 bg-secondary/60 px-2 py-0.5 text-[11px] font-mono text-muted-foreground">
-                              {allEvents.length} Recorded
-                            </span>
-                            <div className="flex items-center gap-1.5">
-                              <StatusBadge
-                                status={connectionState}
-                                tone={
-                                  connectionState === 'connected'
-                                    ? 'success'
-                                    : connectionState === 'reconnecting'
-                                      ? 'warning'
-                                      : 'destructive'
-                                }
-                                data-testid="ws-connection-state"
-                              />
-                            </div>
-                          </div>
-                          <p className="mt-1 text-xs sm:text-sm text-muted-foreground">
-                            Live operational telemetry, lifecycle transitions, and rotation auditing.
-                          </p>
-                        </div>
+  return (
+    <PageContainer>
+      <PageHeader
+        title="Events"
+        badge={
+          <div className="flex items-center gap-2">
+            <span className="rounded-md border border-border/60 bg-secondary/60 px-2 py-0.5 text-[11px] font-mono text-muted-foreground">
+              {allEvents.length} Recorded
+            </span>
+            <div className="flex items-center gap-1.5">
+              <StatusBadge
+                status={connectionState}
+                tone={
+                  connectionState === 'connected'
+                    ? 'success'
+                    : connectionState === 'reconnecting'
+                      ? 'warning'
+                      : 'destructive'
+                }
+                data-testid="ws-connection-state"
+              />
+            </div>
+          </div>
+        }
+        description="Live operational telemetry, lifecycle transitions, and rotation auditing."
+        actions={
+          <RefreshControl
+            lastUpdated={lastRefreshed}
+            loading={refreshing || historyLoading}
+            onRefresh={handleRefresh}
+          />
+        }
+      />
 
-                        <div className="flex flex-wrap items-center gap-3">
-                          <div className="text-xs font-mono text-muted-foreground/70">
-                            {lastRefreshed ? `Updated ${formatDistanceToNow(lastRefreshed, { addSuffix: true })}` : 'Live Stream'}
-                          </div>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={handleRefresh}
-                            disabled={refreshing || historyLoading}
-                            className="h-8 gap-1.5 border-border/70 bg-card/60 text-xs text-foreground hover:bg-accent hover:text-accent-foreground"
-                          >
-                            <RefreshCcw className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')} />
-                            Refresh
-                          </Button>
-                        </div>
-                      </div>
-
-                          {/* Security Assurance Banner */}
-                          <div className="flex items-start gap-3 rounded-lg border border-violet-500/20 bg-violet-500/5 px-4 py-3 text-xs text-muted-foreground">
-                            <ShieldCheck className="h-4 w-4 shrink-0 text-violet-400 mt-0.5" />
-                            <div className="space-y-0.5">
-                              <p className="font-medium text-foreground">
-                                Cryptographic &amp; Operational Telemetry Stream
-                              </p>
-                              <p className="leading-relaxed">
-                                DSO captures operational lifecycle transitions, secret rotations, and container injection telemetry. Plaintext secret values and credentials are never captured, stored, or emitted in telemetry streams.
-                              </p>
-                            </div>
-                          </div>
-                        </header>
+      {/* Security Assurance Banner */}
+      <div className="flex items-start gap-3 rounded-lg border border-violet-500/20 bg-violet-500/5 px-4 py-3 text-xs text-muted-foreground -mt-2">
+        <ShieldCheck className="h-4 w-4 shrink-0 text-violet-400 mt-0.5" />
+        <div className="space-y-0.5">
+          <p className="font-medium text-foreground">
+            Cryptographic &amp; Operational Telemetry Stream
+          </p>
+          <p className="leading-relaxed">
+            DSO captures operational lifecycle transitions, secret rotations, and container injection telemetry. Plaintext secret values and credentials are never captured, stored, or emitted in telemetry streams.
+          </p>
+        </div>
+      </div>
 
                             {/* Loading State */}
                             {loading && (
@@ -635,10 +621,10 @@ function RelativeTime({ iso }: { iso: string }) {
                                       </CardContent>
                                     </Card>
         </div>
-                        )}
-                      </div>
-                    )
-                    }
+      )}
+    </PageContainer>
+  )
+}
 
                     function EventRow({
                       event: ev,

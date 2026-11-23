@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
+import { PageContainer, PageHeader, RefreshControl } from '@/components/page-header'
 
 type LoadStatus = 'loading' | 'ok' | 'unauthorized' | 'error'
 
@@ -50,12 +51,14 @@ export function ConfigurationContent() {
   const routerRef = useRef(router)
   routerRef.current = router
   const [state, setState] = useState<ConfigState>(initialState)
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null)
 
   const load = useCallback(async () => {
     setState((s) => ({ ...s, status: 'loading', error: null }))
     try {
       const data = await fetchConfigRaw()
       setState({ status: 'ok', error: null, data })
+      setLastUpdated(new Date())
     } catch (err) {
       if (err instanceof ConfigFetchError && err.status === 401) {
         routerRef.current.replace('/login')
@@ -78,12 +81,13 @@ export function ConfigurationContent() {
   }, [load])
 
   return (
-    <div className="px-8 py-8">
-      <div className="mx-auto max-w-5xl">
-        <header className="mb-8">
-          <h1 className="text-xl font-semibold text-foreground">Configuration</h1>
-          <p className="mt-1 text-sm text-muted-foreground">Loaded configuration — read-only, secret-redacted</p>
-        </header>
+    <PageContainer>
+      <div className="space-y-6">
+        <PageHeader
+          title="Configuration"
+          description="Loaded configuration — read-only, secret-redacted"
+          actions={<RefreshControl lastUpdated={lastUpdated} loading={state.status === 'loading'} onRefresh={load} />}
+        />
 
         {state.status === 'loading' && (
           <div data-testid="configuration-loading" className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -166,7 +170,7 @@ export function ConfigurationContent() {
                     description="Secrets declared in the loaded configuration will be listed here."
                   />
                 ) : (
-                  <Table>
+                  <Table aria-label="Configured secrets">
                     <TableHeader>
                       <TableRow>
                         <TableHead>Name</TableHead>
@@ -188,6 +192,6 @@ export function ConfigurationContent() {
           </div>
         )}
       </div>
-    </div>
+    </PageContainer>
   )
 }

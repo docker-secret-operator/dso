@@ -104,7 +104,7 @@ export function GlobalSearch() {
       >
         <Search className="h-3.5 w-3.5" />
         <span>Search</span>
-        <kbd className="ml-2 rounded border border-border/60 bg-muted/60 px-1.5 py-0.5 text-[10px] font-mono font-medium text-muted-foreground/80">
+        <kbd className="ml-2 rounded border border-border/60 bg-muted/60 px-1.5 py-0.5 text-[10px] font-mono font-medium text-muted-foreground">
           ⌘K
         </kbd>
       </button>

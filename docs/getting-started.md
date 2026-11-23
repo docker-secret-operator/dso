@@ -476,8 +476,11 @@ docker exec <container_name> env | grep DB_PASSWORD
 
 DSO can also serve an optional browser dashboard alongside its REST API.
 It's **disabled by default** — nothing changes for existing deployments
-until you opt in via the `webui:` section of `dso.yaml`. Once enabled, it
-runs on the same agent/API listener (no separate process or port).
+until you opt in -- the easy way is `docker dso ui enable` (agent mode), which
+edits the `webui:` section of `dso.yaml` for you, creates the operator login, and
+offers the agent restart. Once enabled, it runs on the same agent/API listener (no
+separate process or port) and stays on loopback; use an SSH tunnel for a remote host.
+`docker dso ui` shows whether it is enabled and serving. Local mode has no dashboard.
 
 The Web UI provides operational and observability views (dashboard,
 secrets metadata, containers, events, audit, drift, integrations) plus

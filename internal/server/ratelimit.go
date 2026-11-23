@@ -92,7 +92,7 @@ func (m *rateLimitMiddleware) wrap(next http.Handler) http.Handler {
 		// benefit, since static assets carry no per-request cost worth
 		// throttling. Every data-bearing "/api/*" route (and "/health")
 		// remains rate-limited exactly as before.
-		if r.URL.Path != "/health" && !strings.HasPrefix(r.URL.Path, "/api") {
+		if r.URL.Path != "/health" && r.URL.Path != "/readyz" && !strings.HasPrefix(r.URL.Path, "/api") {
 			next.ServeHTTP(w, r)
 			return
 		}

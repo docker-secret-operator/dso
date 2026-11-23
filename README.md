@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/brand/dso-horizontal.svg" alt="DSO — Docker Secret Operator" width="420">
+</p>
+
 # Docker Secret Operator (DSO)
 
 **Runtime secret injection and automatic rotation for Docker Compose — as a Docker CLI Plugin**
@@ -105,7 +109,15 @@ sudo docker dso system restart
 
 # 6. Check agent status
 docker dso status
+
+# 7. (Optional) Turn on the browser dashboard: creates the operator login, offers the
+#    restart, and prints the URL once it is actually serving
+docker dso ui enable
 ```
+
+The dashboard is served by the agent, so it needs agent mode; local mode has none.
+`docker dso ui` shows its state and `docker dso ui status` the details. See
+**[Web UI](docs/webui.md)** for credentials, the restart, and remote access over an SSH tunnel.
 
 Provider plugins come from the release archive installed by `scripts/install.sh`.
 `sudo docker dso system setup --provider <name>` only verifies that a plugin is
@@ -156,6 +168,8 @@ docker dso setup --mode agent --provider aws
 # Preview the install plan before applying anything
 docker dso setup --mode agent --provider aws --dry-run
 ```
+
+Local mode does not run the agent, so it has no browser dashboard (see `docker dso ui`).
 
 ---
 

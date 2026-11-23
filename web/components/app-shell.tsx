@@ -7,6 +7,7 @@ import { Menu } from 'lucide-react'
 import { Sidebar } from '@/components/sidebar'
 import { GlobalSearch } from '@/components/global-search'
 import { NotificationBell } from '@/components/notification-bell'
+import { ThemeToggle } from '@/components/theme-toggle'
 
 // Pages that render their own full-screen layout (no shell chrome).
 const SHELL_EXCLUDED = ['/login']
@@ -54,6 +55,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </button>
           <div className="flex flex-1 items-center justify-end gap-3">
             <GlobalSearch />
+            <ThemeToggle />
             <NotificationBell />
           </div>
         </header>

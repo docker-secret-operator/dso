@@ -74,6 +74,8 @@ func login(t *testing.T, s *RESTServer) *http.Cookie {
 // honest against the source so a newly added route cannot silently skip it.
 var protectedRoutes = []struct{ method, path string }{
 	{"GET", "/api/auth/session"},
+	{"GET", "/api/auth/policy"},
+	{"GET", "/api/audit/auth-activity"},
 	{"GET", "/api/discovery"},
 	{"GET", "/api/config/raw"},
 	{"GET", "/api/secrets"},
@@ -83,6 +85,10 @@ var protectedRoutes = []struct{ method, path string }{
 	{"GET", "/api/events/ws"},
 	{"GET", "/api/logs"},
 	{"GET", "/api/containers"},
+	{"GET", "/api/recovery"},
+	{"POST", "/api/recovery"},
+	{"GET", "/api/delivery/web"},
+	{"POST", "/api/delivery/web"},
 	{"GET", "/api/audit"},
 	{"GET", "/api/audit/export"},
 	{"GET", "/api/audit/status"},
@@ -101,7 +107,7 @@ var protectedRoutes = []struct{ method, path string }{
 
 // publicRoutes are the only paths served without the global credential.
 var publicRoutes = map[string]bool{
-	"/health": true, "/api/auth/login": true, "/api/auth/logout": true, webhookPath: true,
+	"/health": true, "/readyz": true, "/api/auth/login": true, "/api/auth/logout": true, webhookPath: true,
 }
 
 var routeLiteral = regexp.MustCompile(`r\.URL\.Path == "(/[^"]*)"|HasPrefix\(r\.URL\.Path, "(/[^"]*)"\)`)

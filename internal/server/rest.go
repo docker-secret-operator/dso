@@ -117,6 +117,12 @@ type RESTServer struct {
 	// Alerts is optional (nil only in older test constructions that predate
 	// this field). Backs GET /api/alerts -- see internal/alert.Evaluator.
 	Alerts *alert.Evaluator
+	// RecoveryStateDir is the agent state directory whose rotations.json backs
+	// the read-only GET /api/recovery. Empty means recoveryview.DefaultStateDir.
+	RecoveryStateDir string
+
+	// journal rate-limits the journal read behind the public /readyz.
+	journal journalProbe
 
 	// AllowedOrigins are extra browser origins accepted by the CSRF origin
 	// check (webui.allowed_origins). Same-origin is always accepted.
@@ -228,7 +234,7 @@ func (s *RESTServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// under "/api/..." so the two spaces are disjoint by construction. This
 	// means an unknown path like /api/does-not-exist always falls through
 	// to the switch below (and its default 404), never to the SPA handler.
-	if s.WebUI != nil && r.URL.Path != "/health" && !strings.HasPrefix(r.URL.Path, "/api") {
+	if s.WebUI != nil && r.URL.Path != "/health" && r.URL.Path != "/readyz" && !strings.HasPrefix(r.URL.Path, "/api") {
 		s.WebUI.ServeHTTP(w, r)
 		return
 	}
@@ -241,7 +247,7 @@ func (s *RESTServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// DNS-rebinding defense (see hostGuard). /health is exempt so container
 	// health checks addressing the service by name keep working.
-	if s.HostGuard != nil && r.URL.Path != "/health" && !s.HostGuard.allows(r.Host) {
+	if s.HostGuard != nil && r.URL.Path != "/health" && r.URL.Path != "/readyz" && !s.HostGuard.allows(r.Host) {
 		http.Error(w, "Forbidden: unrecognized Host header", http.StatusForbidden)
 		return
 	}
@@ -249,6 +255,7 @@ func (s *RESTServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Public endpoints that don't require the global credential.
 	publicPaths := map[string]bool{
 		"/health":          true,
+		"/readyz":          true,
 		"/api/auth/login":  true,
 		"/api/auth/logout": true,
 	}
@@ -301,12 +308,16 @@ func (s *RESTServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Path == "/health":
 		s.handleHealth(w, r)
+	case r.URL.Path == "/readyz":
+		s.handleReadyz(w, r)
 	case r.URL.Path == "/api/auth/login" && r.Method == "POST":
 		s.handleAuthLogin(w, r)
 	case r.URL.Path == "/api/auth/logout" && r.Method == "POST":
 		s.handleAuthLogout(w, r)
 	case r.URL.Path == "/api/auth/session" && r.Method == "GET":
 		s.handleAuthSession(w, r)
+	case r.URL.Path == "/api/auth/policy":
+		s.handleAuthPolicy(w, r)
 	case r.URL.Path == "/api/discovery":
 		s.handleDiscovery(w, r)
 	case r.URL.Path == "/api/config/raw":
@@ -325,6 +336,10 @@ func (s *RESTServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleLogs(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/containers"):
 		s.handleContainers(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/delivery/"):
+		s.handleDelivery(w, r)
+	case r.URL.Path == "/api/recovery":
+		s.handleRecovery(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/audit"):
 		s.handleAudit(w, r)
 	case r.URL.Path == "/api/sessions/revoke" && r.Method == "POST":
@@ -359,7 +374,7 @@ func methodNotAllowed(r *http.Request) (string, bool) {
 	switch {
 	case p == "/api/auth/login", p == "/api/auth/logout":
 		return "POST", r.Method != http.MethodPost
-	case p == "/health", p == "/api/auth/session":
+	case p == "/health", p == "/readyz", p == "/api/auth/session", p == "/api/auth/policy":
 		return "GET, HEAD", !isRead
 	case p == "/api/events/ws":
 		return "GET", r.Method != http.MethodGet
@@ -378,7 +393,7 @@ func methodNotAllowed(r *http.Request) (string, bool) {
 		return "GET, HEAD, POST", true
 	}
 	for _, prefix := range []string{"/api/discovery", "/api/config/raw", "/api/secrets", "/api/events", "/api/logs",
-		"/api/containers", "/api/audit", "/api/sessions", "/api/integrations", "/api/drift", "/api/analytics", "/api/alerts"} {
+		"/api/containers", "/api/recovery", "/api/delivery", "/api/audit", "/api/sessions", "/api/integrations", "/api/drift", "/api/analytics", "/api/alerts"} {
 		if strings.HasPrefix(p, prefix) {
 			return "GET, HEAD", !isRead
 		}
@@ -1045,6 +1060,10 @@ func (s *RESTServer) handleAudit(w http.ResponseWriter, r *http.Request) {
 		s.handleAuditVerify(w, r)
 		return
 	}
+	if r.URL.Path == "/api/audit/auth-activity" {
+		s.handleAuthActivity(w, r)
+		return
+	}
 	limitStr := r.URL.Query().Get("limit")
 	limit := 200
 	if limitStr != "" {
@@ -1076,12 +1095,16 @@ func (s *RESTServer) handleAudit(w http.ResponseWriter, r *http.Request) {
 // start. "durable_enabled" means a sink is installed, not that the chain is
 // valid: only /api/audit/export (and `dso audit verify`) verify it.
 func (s *RESTServer) handleAuditStatus(w http.ResponseWriter, _ *http.Request) {
-	st := audit.CurrentDurableStatus()
+	st := durableStatusFn()
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	if err := json.NewEncoder(w).Encode(map[string]interface{}{
 		"durable_enabled": st.Enabled,
 		"write_failures":  st.WriteFailures,
+		"owned":           st.Owned,
+		"healthy":         st.Healthy,
+		"broken":          st.BrokenReason != "",
+		"broken_reason":   st.BrokenReason,
 	}); err != nil {
 		s.Logger.Error("Failed to encode audit status", zap.Error(err))
 	}
@@ -1169,6 +1192,16 @@ type sessionView struct {
 	CreatedAt  string `json:"created_at"`
 	LastSeenAt string `json:"last_seen_at"`
 	Current    bool   `json:"current"`
+	// IdleExpiresAt and AbsoluteExpiresAt are server-computed deadlines (RFC 3339);
+	// AbsoluteExpiresAt is omitted when no absolute lifetime is configured.
+	IdleExpiresAt     string `json:"idle_expires_at"`
+	AbsoluteExpiresAt string `json:"absolute_expires_at,omitempty"`
+	Status            string `json:"status"` // active | expired
+	// UserAgent is the browser-reported User-Agent at login (client-supplied text, not a
+	// verified device identity). ClientIP is the login address under the trusted-proxy
+	// rules; either is omitted when unknown.
+	UserAgent string `json:"user_agent,omitempty"`
+	ClientIP  string `json:"client_ip,omitempty"`
 }
 
 // handleSessionsList returns the active sessions for the single configured
@@ -1185,20 +1218,35 @@ func (s *RESTServer) handleSessionsList(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	currentToken := webuiauth.TokenFromRequest(r)
-	sessions := s.WebUIAuth.ListSessions()
-	out := make([]sessionView, 0, len(sessions))
-	for _, sess := range sessions {
-		out = append(out, sessionView{
-			ID:         webuiauth.SessionID(sess.Token),
-			Username:   sess.Username,
-			CreatedAt:  sess.CreatedAt.UTC().Format(time.RFC3339),
-			LastSeenAt: sess.LastSeenAt.UTC().Format(time.RFC3339),
-			Current:    sess.Token == currentToken,
-		})
+	currentID := ""
+	if t := webuiauth.TokenFromRequest(r); t != "" {
+		currentID = webuiauth.SessionID(t)
+	}
+	snaps := s.WebUIAuth.Snapshots()
+	out := make([]sessionView, 0, len(snaps))
+	for _, sn := range snaps {
+		v := sessionView{
+			ID:            sn.ID,
+			Username:      sn.Username,
+			CreatedAt:     sn.CreatedAt.UTC().Format(time.RFC3339),
+			LastSeenAt:    sn.LastSeenAt.UTC().Format(time.RFC3339),
+			Current:       currentID != "" && sn.ID == currentID,
+			IdleExpiresAt: sn.IdleExpiresAt.UTC().Format(time.RFC3339),
+			Status:        "active",
+			UserAgent:     sn.UserAgent,
+			ClientIP:      sn.ClientIP,
+		}
+		if !sn.AbsoluteExpiresAt.IsZero() {
+			v.AbsoluteExpiresAt = sn.AbsoluteExpiresAt.UTC().Format(time.RFC3339)
+		}
+		if sn.Expired {
+			v.Status = "expired"
+		}
+		out = append(out, v)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	if err := json.NewEncoder(w).Encode(out); err != nil {
 		s.Logger.Error("Failed to encode sessions response", zap.Error(err))
 	}
@@ -1718,6 +1766,9 @@ func StartRESTServerSupervised(ctx context.Context, addr string, cache *agent.Se
 		Auth:          authn,
 		Reloader:      reloader,
 		Alerts:        alertEvaluator,
+		// The journal directory the agent actually writes (not an assumed default),
+		// shared by /api/recovery, /api/delivery and /readyz.
+		RecoveryStateDir: triggerEngine.StateDir(),
 
 		rotationBaseCtx: ctx,
 	}
@@ -1808,12 +1859,22 @@ func StartRESTServerSupervised(ctx context.Context, addr string, cache *agent.Se
 
 // resolveCookieSecure decides the Secure attribute for the WebUI session
 // cookie from the configured webui.cookie_secure mode and the REST API bind
-// address. "auto"/"" preserves the historical inference-from-bind-address
-// behavior but, since DSO has no trusted-proxy mechanism to detect
-// TLS-terminating reverse proxies, that inference can be wrong in both
-// directions -- so a non-empty warning is returned whenever auto mode
-// resolves to Secure=true on a public bind, prompting the operator to pin
-// an explicit mode instead of relying on a guess.
+// address, once, at startup.
+//
+// "auto"/"" infers Secure from the bind address only: a public bind means
+// Secure, a loopback bind means not Secure. The decision is NOT derived per
+// request from the connection or from X-Forwarded-Proto, even when
+// webui.trusted_proxies is configured. That setting does exist and is honoured
+// elsewhere (login throttling and client-address resolution, and the HTTPS-only
+// response headers via requestIsHTTPS), but it does not feed this decision.
+//
+// The inference can therefore be wrong in both directions: a loopback listener
+// behind a TLS-terminating reverse proxy resolves to not Secure, and a public
+// bind that is not behind TLS resolves to Secure, so the browser discards the
+// cookie. TLS termination at a reverse proxy may require an explicit
+// webui.cookie_secure ("always" or "never"). A non-empty warning is returned
+// whenever auto mode resolves to Secure=true on a public bind, prompting the
+// operator to pin an explicit mode instead of relying on a guess.
 func resolveCookieSecure(mode string, addr string) (secure bool, warning string) {
 	switch mode {
 	case "always":
@@ -1850,4 +1911,122 @@ func engineOrNil(e *agent.TriggerEngine) RotationEngine {
 		return nil
 	}
 	return e
+}
+
+// authPolicyView is the wire shape for GET /api/auth/policy: the session and login
+// policy this server enforces, plus whether API-token authentication is configured.
+// It carries no credential: the API token itself is never returned, only an HMAC-derived
+// identifier (the same one the audit log uses for bearer actors).
+type authPolicyView struct {
+	ServerTime string `json:"server_time"`
+	WebUI      struct {
+		Enabled            bool   `json:"enabled"`
+		IdleTimeoutSeconds int    `json:"idle_timeout_seconds"`
+		MaxLifetimeSeconds int    `json:"max_lifetime_seconds"` // 0 = no absolute cap
+		SessionCapacity    int    `json:"session_capacity"`
+		ActiveSessions     int    `json:"active_sessions"`
+		CookieName         string `json:"cookie_name"`
+		CookieHTTPOnly     bool   `json:"cookie_http_only"`
+		CookieSameSite     string `json:"cookie_same_site"`
+		CookieSecure       bool   `json:"cookie_secure"`
+		LoginMaxFailures   int    `json:"login_max_failures"`
+		LoginWindowSeconds int    `json:"login_window_seconds"`
+	} `json:"webui"`
+	API struct {
+		TokenConfigured  bool   `json:"token_configured"`
+		TokenFingerprint string `json:"token_fingerprint,omitempty"`
+	} `json:"api"`
+}
+
+// handleAuthPolicy reports the enforced authentication policy for display. Read-only,
+// behind the normal authentication gate, never cached.
+func (s *RESTServer) handleAuthPolicy(w http.ResponseWriter, r *http.Request) {
+	var v authPolicyView
+	if s.WebUIAuth != nil {
+		p := s.WebUIAuth.Policy()
+		v.ServerTime = s.WebUIAuth.Now().UTC().Format(time.RFC3339)
+		v.WebUI.Enabled = true
+		v.WebUI.IdleTimeoutSeconds = int(p.IdleTimeout.Seconds())
+		v.WebUI.MaxLifetimeSeconds = int(p.MaxLifetime.Seconds())
+		v.WebUI.SessionCapacity = p.Capacity
+		v.WebUI.ActiveSessions = s.WebUIAuth.ActiveCount()
+		v.WebUI.CookieName = webuiauth.CookieName
+		v.WebUI.CookieHTTPOnly = true
+		v.WebUI.CookieSameSite = "Strict"
+		v.WebUI.CookieSecure = p.Secure
+		v.WebUI.LoginMaxFailures = p.MaxLoginFailures
+		v.WebUI.LoginWindowSeconds = int(p.LoginFailureWindow.Seconds())
+	} else {
+		v.ServerTime = time.Now().UTC().Format(time.RFC3339)
+	}
+	if s.Auth != nil {
+		if tok := s.Auth.GetToken(); tok != "" {
+			v.API.TokenConfigured = true
+			v.API.TokenFingerprint = tokenFingerprint(tok)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		s.Logger.Error("Failed to encode auth policy response", zap.Error(err))
+	}
+}
+
+// authActivityEvents are the ledger events the Access page's activity list shows.
+var authActivityEvents = []string{auditAuthLoginEvent, auditAuthLogoutEvent, auditSessionRevokeEvent, auditSessionsRevokeEvent}
+
+const defaultAuthActivityLimit = 25
+
+// handleAuthActivity serves a bounded page of authentication events from the durable
+// audit ledger (the same file /api/audit/export verifies; there is no second store).
+//
+//	GET /api/audit/auth-activity?limit=N&before_seq=S
+//
+// limit is 1..audit.MaxActivityPage (default 25). before_seq is an optional cursor: only
+// events with a smaller ledger sequence are returned, newest first, so a page's
+// next_before_seq continues exactly where it stopped. Only seq, time, event, actor and
+// status are returned; never hashes, provider, secret name or container id. The ledger is
+// verified before anything is served (incrementally, see audit.ActivityReader); a chain
+// failure is a 500 with no detail beyond that fact, as for the export.
+func (s *RESTServer) handleAuthActivity(w http.ResponseWriter, r *http.Request) {
+	path := audit.DurablePath()
+	if path == "" {
+		http.Error(w, "Durable audit is not enabled", http.StatusServiceUnavailable)
+		return
+	}
+	q := r.URL.Query()
+	limit := defaultAuthActivityLimit
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > audit.MaxActivityPage {
+			http.Error(w, "Bad Request: limit must be between 1 and "+strconv.Itoa(audit.MaxActivityPage), http.StatusBadRequest)
+			return
+		}
+		limit = n
+	}
+	var before uint64
+	if q.Has("before_seq") {
+		n, err := strconv.ParseUint(q.Get("before_seq"), 10, 64)
+		if err != nil || n == 0 {
+			http.Error(w, "Bad Request: before_seq must be a positive integer", http.StatusBadRequest)
+			return
+		}
+		before = n
+	}
+	page, err := audit.SharedActivityReader(path, authActivityEvents).Page(limit, before)
+	if err != nil {
+		if errors.Is(err, audit.ErrChain) {
+			s.Logger.Error("Authentication activity refused: chain verification failed", zap.Error(err))
+			http.Error(w, "Audit chain verification failed", http.StatusInternalServerError)
+			return
+		}
+		s.Logger.Error("Authentication activity unavailable", zap.Error(err))
+		http.Error(w, "Audit trail unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	if err := json.NewEncoder(w).Encode(page); err != nil {
+		s.Logger.Error("Failed to encode authentication activity", zap.Error(err))
+	}
 }

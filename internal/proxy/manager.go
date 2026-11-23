@@ -309,6 +309,12 @@ func (m *Manager) Stop(drainTimeout time.Duration) error {
 	return m.server.CloseGraceful(drainTimeout)
 }
 
+// ListenerStatus reports the lifecycle state of every host-port listener this
+// manager owns (running, restarting or failed). Read-only and secret-free.
+func (m *Manager) ListenerStatus() []ListenerStatus {
+	return m.server.ListenerStates()
+}
+
 // minUnprivilegedHostPort is the lowest host port ParseHostPorts will bind.
 // dso.host_ports is attacker-influenceable (any container can set its own
 // labels), so this is the single choke point all three callers (manager.go's

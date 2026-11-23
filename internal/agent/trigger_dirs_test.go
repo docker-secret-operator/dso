@@ -35,3 +35,21 @@ func TestNewTriggerEngineWithDirs_UsesInjectedDirsOnly(t *testing.T) {
 		t.Fatalf("lock dir not created at injected path: %v", err)
 	}
 }
+
+// The read-only API locates the journal through StateDir(); it must report the
+// directory the engine was actually given, not the production default.
+func TestTriggerEngine_StateDirReportsInjectedDir(t *testing.T) {
+	root := t.TempDir()
+	state, locks := filepath.Join(root, "custom-state"), filepath.Join(root, "locks")
+	eng, err := NewTriggerEngineWithDirs(nil, nil, nil, zap.NewNop(), &config.Config{}, nil, state, locks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := eng.StateDir(); got != state {
+		t.Fatalf("StateDir() = %q, want %q", got, state)
+	}
+	var nilEng *TriggerEngine
+	if nilEng.StateDir() != "" {
+		t.Fatal("nil engine must report no state dir")
+	}
+}

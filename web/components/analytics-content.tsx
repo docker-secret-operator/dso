@@ -11,7 +11,6 @@ import {
   Clock3,
   Container,
   KeyRound,
-  RefreshCcw,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -24,13 +23,13 @@ import { fetchSecrets, type SecretsResponse } from '@/lib/api/dashboard'
 import { fetchContainers, type ContainersResponse, type ContainerSummary } from '@/lib/api/containers'
 import type { Event } from '@/hooks/useWebSocket'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { EmptyState } from '@/components/ui/empty-state'
 import { Skeleton } from '@/components/ui/skeleton'
 import { StatusBadge } from '@/components/ui/status-badge'
 import { ProviderIcon } from '@/components/provider-icon'
+import { PageContainer, PageHeader, RefreshControl } from '@/components/page-header'
 import { cn } from '@/lib/utils'
 
 interface AnalyticsPageState {
@@ -327,42 +326,27 @@ function MetricCard({
   const runningContainers = state.containers?.containers.filter((container) => container.status === 'running').length
   const degradedContainers = state.containers?.containers.filter((container) => container.degraded).length
 
-                        return (
-                          <div className="mx-auto w-full max-w-[1440px] space-y-6 px-6 lg:px-8 py-6">
-                            {/* Page Header */}
-                            <header className="flex flex-col gap-4 border-b border-border/70 pb-5 sm:flex-row sm:items-end sm:justify-between">
-                              <div>
-                                <div className="flex flex-wrap items-center gap-2.5">
-                                  <h1 className="text-2xl font-bold tracking-tight text-foreground">Operational Analytics</h1>
-                                  <Badge variant="outline" className="border-violet-500/30 bg-violet-500/10 text-violet-300 font-mono text-[11px]">
-                                    Live snapshot
-                                  </Badge>
-                                </div>
-                                  <p className="mt-1 text-xs sm:text-sm text-muted-foreground">
-                                    Current DSO inventory and workload state, process-lifetime outcomes, and recent runtime events.
-                                  </p>
-                              </div>
-                              <div className="flex items-center gap-3 self-start sm:self-auto">
-                                {state.updatedAt && (
-                                    <span className="hidden text-xs text-muted-foreground sm:inline font-mono">
-                                      Updated {formatDistanceToNow(state.updatedAt, { addSuffix: true })}
-                                    </span>
-          )}
-                                    <Button
-                                      variant="outline"
-                                      size="sm"
-                                      onClick={() => {
-                                        setRefreshing(true)
-                                        void load()
-                                      }}
-                                      disabled={refreshing || state.loading}
-                                      className="h-8 gap-2 border-border/70 bg-card/60 text-xs text-foreground hover:bg-accent hover:text-accent-foreground"
-                                    >
-                                      <RefreshCcw className={cn('h-3.5 w-3.5', (refreshing || state.loading) && 'animate-spin')} />
-                                      Refresh
-                                    </Button>
-                                  </div>
-      </header>
+  return (
+    <PageContainer>
+      <PageHeader
+        title="Operational Analytics"
+        badge={
+          <Badge variant="outline" className="border-violet-500/30 bg-violet-500/10 text-violet-300 font-mono text-[11px]">
+            Live snapshot
+          </Badge>
+        }
+        description="Current DSO inventory and workload state, process-lifetime outcomes, and recent runtime events."
+        actions={
+          <RefreshControl
+            lastUpdated={state.updatedAt}
+            loading={refreshing || state.loading}
+            onRefresh={() => {
+              setRefreshing(true)
+              void load()
+            }}
+          />
+        }
+      />
 
                             {state.loading ? (
                               <div data-testid="analytics-loading" aria-busy="true" className="space-y-6">
@@ -720,6 +704,6 @@ function MetricCard({
                                             </Card>
                                           </>
       )}
-                                        </div>
-                                        )
+    </PageContainer>
+  )
 }

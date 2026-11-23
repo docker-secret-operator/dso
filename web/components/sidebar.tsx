@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { BarChart3, Lock, Bell, Settings, LogOut, ScrollText, Boxes, FileClock, Plug, Users, GitCompare, LineChart, AlertTriangle } from 'lucide-react'
+import { BarChart3, Lock, Bell, Settings, LogOut, ScrollText, Boxes, FileClock, Plug, Users, GitCompare, LineChart, AlertTriangle, LifeBuoy, PackageSearch } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 import { logout as apiLogout } from '@/lib/api/auth'
@@ -38,6 +38,8 @@ const navSections: NavSection[] = [
       { name: 'Analytics', href: '/analytics', icon: LineChart },
       { name: 'Alerts', href: '/alerts', icon: AlertTriangle },
       { name: 'Drift', href: '/drift', icon: GitCompare },
+      { name: 'Recovery', href: '/recovery', icon: LifeBuoy },
+      { name: 'Delivery', href: '/delivery', icon: PackageSearch },
       { name: 'Logs', href: '/logs', icon: ScrollText },
     ],
   },
@@ -65,6 +67,10 @@ interface SidebarProps {
   onClose?: () => void
 }
 
+// Contrast notes (WCAG AA, measured in Chrome with axe): brand `text-primary`
+// (#756bff) on its own 10% tint (#1a192a) is 4.36:1 and the old /50 section
+// labels were 2.35:1. #8179ff on #1a192a is 5.02:1; full muted-foreground on
+// the card surface is 5.89:1. Kept local to the sidebar so no shared token moves.
 export function Sidebar({ open = false, onClose }: SidebarProps) {
   const pathname = usePathname()
 
@@ -113,8 +119,8 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
           </div>
           <div>
             <div className="flex items-center gap-1.5">
-              <h1 className="text-sm font-semibold tracking-tight text-foreground">DSO</h1>
-              <span className="rounded bg-primary/10 px-1 py-0.2 text-[10px] font-mono font-medium text-primary">v3.6</span>
+              <p className="text-sm font-semibold tracking-tight text-foreground">DSO</p>
+              <span className="rounded bg-primary/10 px-1 py-0.2 text-[10px] font-mono font-medium text-[#8179ff]">v3.6</span>
             </div>
             <p className="text-xs text-muted-foreground">Secret Operator</p>
           </div>
@@ -123,7 +129,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
         <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
           {navSections.map((section) => (
             <div key={section.label} className="space-y-1">
-              <p className="px-3 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/50">
+              <p className="px-3 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                 {section.label}
               </p>
               {section.items.map((item) => {
@@ -138,7 +144,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                     className={cn(
                       'group flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium transition-all duration-150',
                       isActive
-                        ? 'bg-primary/10 text-primary font-semibold border-l-2 border-primary rounded-r-lg rounded-l-none pl-2.5 shadow-xs'
+                        ? 'bg-primary/10 text-[#8179ff] font-semibold border-l-2 border-primary rounded-r-lg rounded-l-none pl-2.5 shadow-xs'
                         : 'text-muted-foreground/90 hover:bg-secondary/70 hover:text-foreground'
                     )}
                   >

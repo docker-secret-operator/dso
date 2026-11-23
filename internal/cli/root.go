@@ -170,6 +170,8 @@ DSO supports multiple secret backends: local vault, HashiCorp Vault, AWS Secrets
 	cmd.AddCommand(NewSyncCmd())
 	cmd.AddCommand(NewRotateCmd())
 	cmd.AddCommand(NewRecoveryCmd())
+	cmd.AddCommand(NewDiagnoseCmd())
+	cmd.AddCommand(NewUICmd())
 	cmd.AddCommand(NewMigrateCmd())
 	cmd.AddCommand(NewNotificationsCmd())
 	cmd.AddCommand(NewUpCmd())

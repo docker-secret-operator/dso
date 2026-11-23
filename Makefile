@@ -10,7 +10,7 @@ BIN_DIR_SYSTEM    := /usr/local/bin
 PLUGIN_DIR_USER   := $(HOME)/.docker/cli-plugins
 BIN_DIR_USER      := $(HOME)/.local/bin
 
-.PHONY: all build test lint clean install install-user fmt vet docs webui-build
+.PHONY: all build test lint clean install install-user fmt vet docs webui-build test-audit-privileged
 
 all: build
 
@@ -26,6 +26,15 @@ webui-build:
 
 test:
 	go test ./...
+
+# Wrong-owner audit tests change file ownership, so they need root. Without root they SKIP (reported as
+# UNVERIFIED, never as passed). Run this target in a privileged CI job or on a disposable host:
+#   make test-audit-privileged
+# The tests use private temporary directories only and never touch /var/lib/dso.
+test-audit-privileged:
+	go test -c -o $(CURDIR)/audit.privileged.test ./internal/audit
+	sudo $(CURDIR)/audit.privileged.test -test.run 'WrongOwner' -test.v
+	rm -f $(CURDIR)/audit.privileged.test
 
 vet:
 	go vet ./...

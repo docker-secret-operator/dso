@@ -94,3 +94,126 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* ============================================================================
+   Light theme for the whole console. Dark stays the default (:root above); the
+   theme is set on <html data-theme> before first paint (lib/theme.ts).
+   ============================================================================ */
+html[data-theme='light'] {
+  --background: 210 33% 97%;          /* #F6F8FB */
+  --foreground: 213 61% 18%;          /* #12304A navy */
+  --card: 0 0% 100%;
+  --card-foreground: 213 61% 18%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 213 61% 18%;
+  --primary: 244 72% 56%;             /* #4F44E0 */
+  --primary-foreground: 0 0% 100%;
+  --secondary: 210 30% 94%;
+  --secondary-foreground: 213 35% 28%;
+  --muted: 210 30% 95%;
+  --muted-foreground: 213 22% 36%;    /* #475A70, 6.7:1 on the page */
+  --accent: 210 30% 91%;
+  --accent-foreground: 213 61% 18%;
+  --accent-secondary: 177 88% 26%;    /* #087E79 */
+  --accent-secondary-foreground: 0 0% 100%;
+  --destructive: 0 70% 42%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 213 25% 84%;
+  --input: 210 30% 96%;
+  --ring: 244 72% 56%;
+  --accent-dim: rgba(79, 68, 224, 0.1);
+  --border-soft: rgba(18, 48, 74, 0.08);
+  --glass-bg: rgba(255, 255, 255, 0.85);
+  color-scheme: light;
+}
+html[data-theme='light'] body {
+  background-image: none;
+}
+html[data-theme='light'] ::selection {
+  background: rgba(79, 68, 224, 0.22);
+  color: #12304a;
+}
+html[data-theme='light'] ::-webkit-scrollbar-thumb { background: rgba(18, 48, 74, 0.2); }
+html[data-theme='light'] ::-webkit-scrollbar-thumb:hover { background: rgba(18, 48, 74, 0.35); }
+
+/* Status/tone text was written for dark surfaces (400/300 shades). On light surfaces use
+   the 700 shades so contrast stays at or above 4.5:1. */
+html[data-theme='light'] .text-amber-400, html[data-theme='light'] .text-amber-300, html[data-theme='light'] .text-amber-200 { color: #92400e; }
+html[data-theme='light'] .text-red-400, html[data-theme='light'] .text-red-300, html[data-theme='light'] .text-red-200, html[data-theme='light'] .text-red-100 { color: #b91c1c; }
+html[data-theme='light'] .text-rose-400, html[data-theme='light'] .text-rose-300, html[data-theme='light'] .text-rose-200 { color: #be123c; }
+html[data-theme='light'] .text-emerald-400, html[data-theme='light'] .text-emerald-300, html[data-theme='light'] .text-\[\#10D6A0\] { color: #047857; }
+html[data-theme='light'] .text-violet-400, html[data-theme='light'] .text-violet-300, html[data-theme='light'] .text-\[\#8B5CF6\] { color: #6d28d9; }
+html[data-theme='light'] .text-sky-400 { color: #0369a1; }
+html[data-theme='light'] .text-teal-400 { color: #0f766e; }
+html[data-theme='light'] .text-\[\#8179ff\] { color: #4f44e0; }
+html[data-theme='light'] .bg-black\/20, html[data-theme='light'] .bg-black\/25 { background-color: rgba(18, 48, 74, 0.07); }
+
+html[data-theme='light'] [class*='text-amber-'][class*='/'] { color: #92400e; }
+html[data-theme='light'] [class*='text-red-'][class*='/'], html[data-theme='light'] [class*='text-rose-'][class*='/'] { color: #b91c1c; }
+html[data-theme='light'] [class*='text-emerald-'][class*='/'] { color: #047857; }
+
+/* Secondary text written at 60-80% opacity falls below 4.5:1 on both themes; use the full
+   muted tone (itself AA on page and card surfaces). */
+.text-muted-foreground\/60, .text-muted-foreground\/70, .text-muted-foreground\/80 { color: hsl(var(--muted-foreground)); }
+
+/* ============================================================================
+   Login page themes. Scoped to .login-theme so the dashboard (dark only) is
+   untouched. Dark is the default; light is chosen by the visitor or, with no
+   saved choice, by the operating system preference.
+   ============================================================================ */
+.login-theme[data-theme='dark'] {
+  --lg-bg: #08090d;
+  --lg-hero: #0b0c10;
+  --lg-card: #121216;
+  --lg-card-soft: rgba(255, 255, 255, 0.03);
+  --lg-border: rgba(255, 255, 255, 0.08);
+  --lg-text: #f4f7fb;
+  --lg-muted: #94a3b8;
+  --lg-subtle: #a9b5c6;
+  --lg-input: #101013;
+  --lg-input-border: rgba(255, 255, 255, 0.12);
+  --lg-accent: #8b83ff;
+  --lg-accent-soft: rgba(117, 107, 255, 0.12);
+  --lg-teal: #00ddb2;
+  --lg-ok: #34d399;
+  --lg-btn-from: #756bff;
+  --lg-btn-to: #00ddb2;
+  --lg-btn-text: #08090d;
+  --lg-grid: rgba(255, 255, 255, 0.035);
+  --lg-hero-from: #8b83ff;
+  --lg-hero-to: #00ddb2;
+  --lg-ink: #f4f8fa;
+  color-scheme: dark;
+}
+.login-theme[data-theme='light'] {
+  --lg-bg: #ffffff;
+  --lg-hero: #f4f7fb;
+  --lg-card: #ffffff;
+  --lg-card-soft: rgba(18, 48, 74, 0.04);
+  --lg-border: rgba(18, 48, 74, 0.14);
+  --lg-text: #12304a;
+  --lg-muted: #4b6075;
+  --lg-subtle: #3d5368;
+  --lg-input: #f8fafc;
+  --lg-input-border: rgba(18, 48, 74, 0.25);
+  --lg-accent: #4f44e0;
+  --lg-accent-soft: rgba(79, 68, 224, 0.1);
+  --lg-teal: #087e79;
+  --lg-ok: #047857;
+  --lg-btn-from: #4f44e0;
+  --lg-btn-to: #087e79;
+  --lg-btn-text: #ffffff;
+  --lg-grid: rgba(18, 48, 74, 0.06);
+  --lg-hero-from: #4f44e0;
+  --lg-hero-to: #087e79;
+  --lg-ink: #12304a;
+  color-scheme: light;
+}
+
+@keyframes lg-flow {
+  to { stroke-dashoffset: -24; }
+}
+.lg-flow { stroke-dasharray: 6 6; animation: lg-flow 1.4s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .lg-flow { animation: none !important; }
+}

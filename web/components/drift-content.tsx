@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { GitCompare, CheckCircle2, Info } from 'lucide-react'
 
 import { fetchDrift, type DriftFinding } from '@/lib/api/drift'
@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table'
+import { PageContainer, PageHeader, RefreshControl } from '@/components/page-header'
 
 const DRIFT_LABEL: Record<DriftFinding['drift_type'], string> = {
   MISSING_CONTAINER: 'Missing container',
@@ -29,37 +30,41 @@ export function DriftContent() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => {
-    let cancelled = false
-    ;(async () => {
-      setLoading(true)
-      setError(null)
-      try {
-        const data = await fetchDrift()
-        if (!cancelled) {
-          setSummary(data.summary)
-          setFindings(data.findings)
-        }
-      } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'Failed to load drift status')
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
-    })()
-    return () => {
-      cancelled = true
+  const mounted = useRef(true)
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null)
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const data = await fetchDrift()
+      if (!mounted.current) return
+      setSummary(data.summary)
+      setFindings(data.findings)
+      setLastUpdated(new Date())
+    } catch (err) {
+      if (mounted.current) setError(err instanceof Error ? err.message : 'Failed to load drift status')
+    } finally {
+      if (mounted.current) setLoading(false)
     }
   }, [])
 
+  useEffect(() => {
+    mounted.current = true
+    load()
+    return () => {
+      mounted.current = false
+    }
+  }, [load])
+
   return (
-    <div className="px-8 py-8">
-      <div className="mx-auto max-w-5xl">
-        <header className="mb-4">
-          <h1 className="text-xl font-semibold text-foreground">Configuration Drift</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Compares DSO&apos;s declared secret/container mappings with the currently running Docker containers.
-          </p>
-        </header>
+    <PageContainer>
+      <div className="space-y-6">
+        <PageHeader
+          title="Configuration Drift"
+          description="Compares DSO's declared secret/container mappings with the currently running Docker containers."
+          actions={<RefreshControl lastUpdated={lastUpdated} loading={loading} onRefresh={load} />}
+        />
 
         <div className="mb-6 flex items-start gap-2 rounded-lg border border-border bg-muted/20 px-4 py-2.5 text-xs text-muted-foreground">
           <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
@@ -124,7 +129,7 @@ export function DriftContent() {
 
         {!loading && !error && findings.length > 0 && (
           <Card data-testid="drift-table" className="overflow-hidden">
-            <Table>
+            <Table aria-label="Configuration drift findings">
               <TableHeader>
                 <TableRow>
                   <TableHead className="pl-5">Secret</TableHead>
@@ -153,6 +158,6 @@ export function DriftContent() {
           </Card>
         )}
       </div>
-    </div>
+    </PageContainer>
   )
 }

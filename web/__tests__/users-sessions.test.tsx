@@ -10,7 +10,9 @@ vi.mock('@/lib/api/sessions', () => ({
   revokeSession: (id: string) => revokeSessionMock(id),
   revokeOtherSessions: () => revokeOthersMock(),
 }))
-vi.mock('@/lib/api/auth', () => ({ fetchOperatorIdentity: async () => ({ username: 'operator' }) }))
+vi.mock('@/lib/api/auth', () => ({ fetchOperatorIdentity: async () => ({ username: 'operator' }), logout: vi.fn() }))
+vi.mock('@/lib/api/auth-policy', () => ({ fetchAuthPolicy: async () => null }))
+vi.mock('@/lib/api/auth-activity', () => ({ fetchAuthActivity: async () => ({ events: [], error: null }) }))
 vi.mock('@/components/toast-provider', () => ({
   useToast: () => ({ success: vi.fn(), error: vi.fn() }),
 }))

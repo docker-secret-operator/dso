@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/docker-secret-operator/dso/internal/audit"
 	"os"
@@ -29,6 +30,11 @@ import (
 // machine) cannot create. NewAgentCmd stays the only caller of
 // agent.NewTriggerEngine (TestAllAgentStartupPathsGoThroughTheEnforcement).
 var testTriggerDirs func() (stateDir, lockDir string)
+
+// testDurableAuditPath redirects the durable audit ledger in tests. It is an unexported variable only test
+// code can set: it is deliberately not reachable from configuration, flags or the environment, so a
+// production build always uses agent.DurableAuditPath().
+var testDurableAuditPath func() string
 
 func performPreflightChecks(ctx context.Context, logger *zap.Logger,
 	storeManager *providers.SecretStoreManager, cache *agent.SecretCache) error {
@@ -116,6 +122,21 @@ func NewAgentCmd() *cobra.Command {
 			if advisory := config.PermissionAdvisory(cfgPath); advisory != "" {
 				logger.Warn(advisory)
 			}
+
+			// Durable audit ownership is taken FIRST, before the runtime directory, trigger engine, applied-version
+			// ledger, IPC socket, Docker driver socket or anything else with an external side effect: a process
+			// that cannot own the ledger (audit.ErrAuditLocked), cannot verify it, or finds an unsafe path must
+			// exit without having touched anything a running owner depends on. Durable audit is required
+			// (agent.audit.durable=required, the only supported mode); there is no best-effort fallback.
+			auditPath := agent.DurableAuditPath()
+			if testDurableAuditPath != nil {
+				auditPath = testDurableAuditPath()
+			}
+			closeAudit, aerr := startDurableAudit(logger, auditPath)
+			if aerr != nil {
+				return fail("durable audit ownership is required (agent.audit.durable=required)", aerr)
+			}
+			onFail = append(onFail, closeAudit)
 
 			// Establish the runtime-directory security invariant (root:dso 0750,
 			// never a symlink) BEFORE anything is created in it: the trigger
@@ -242,13 +263,6 @@ func NewAgentCmd() *cobra.Command {
 			}
 			onFail = append(onFail, driverShutdown)
 
-			// 2b. Durable, hash-chained audit file (best effort: the agent keeps
-			// running with the in-memory/log audit stream if it cannot be opened,
-			// and says so loudly).
-			if closeAudit := startDurableAudit(logger, agent.DurableAuditPath()); closeAudit != nil {
-				onFail = append(onFail, closeAudit)
-			}
-
 			// 3. Start REST API Server (Health Checks & Monitoring). SEC-C1: this
 			// returns an error (and refuses to start) if bound to a non-loopback
 			// address without DSO_AUTH_TOKEN.
@@ -352,6 +366,9 @@ func NewAgentCmd() *cobra.Command {
 					zap.Error(err))
 			}
 
+			// Step 5: release durable audit ownership last, so shutdown events are still recorded.
+			closeAudit()
+
 			logger.Info("DSO Agent shutdown completed")
 			if runErr != nil {
 				return runErr
@@ -369,16 +386,21 @@ func NewAgentCmd() *cobra.Command {
 	return cmd
 }
 
-// startDurableAudit opens the durable audit file and installs it as the audit
-// sink. It is best effort by policy: on any failure it logs a loud error and
-// returns nil, and the agent keeps running with audit events logged only. On
-// success it returns the teardown that detaches and closes the sink.
-func startDurableAudit(logger *zap.Logger, path string) func() {
+// startDurableAudit takes exclusive ownership of the durable audit ledger and installs it as the audit
+// sink. Durable audit is an integrity requirement (agent.audit.durable=required, the only supported
+// mode): another process owning the ledger (audit.ErrAuditLocked), a ledger that does not verify, or an
+// unsafe path is returned as an error and the caller must refuse to start. There is no silent fallback to
+// non-durable auditing. On success it returns the teardown that detaches and closes the sink.
+func startDurableAudit(logger *zap.Logger, path string) (func(), error) {
 	sink, err := audit.OpenDurable(path)
 	if err != nil {
-		logger.Error("Durable audit file unavailable; audit events are NOT being persisted", zap.String("path", path), zap.Error(err))
-		return nil
+		if errors.Is(err, audit.ErrAuditLocked) {
+			logger.Error("Another process owns the durable audit ledger; refusing to start", zap.String("path", path), zap.Error(err))
+		} else {
+			logger.Error("Durable audit ledger unavailable; refusing to start", zap.String("path", path), zap.Error(err))
+		}
+		return nil, err
 	}
 	audit.SetDurable(sink)
-	return func() { audit.SetDurable(nil); _ = sink.Close() }
+	return func() { audit.SetDurable(nil); _ = sink.Close() }, nil
 }

@@ -46,6 +46,7 @@ dso [flags]
 * [dso central](dso_central.md)	 - Local administration of the central secrets store (experimental, local-only, no authentication)
 * [dso compose](dso_compose.md)	 - Wrapper around docker compose that injects secrets
 * [dso config](dso_config.md)	 - Manage DSO configuration
+* [dso diagnose](dso_diagnose.md)	 - Read-only diagnostics from recorded evidence
 * [dso diff](dso_diff.md)	 - Not implemented: compare local configuration with a deployed stack
 * [dso doctor](dso_doctor.md)	 - Diagnose the local DSO environment and current project
 * [dso down](dso_down.md)	 - Stop and remove the stack's containers and networks (volumes and images are kept by default)
@@ -66,6 +67,7 @@ dso [flags]
 * [dso status](dso_status.md)	 - Show DSO runtime operational status
 * [dso sync](dso_sync.md)	 - Trigger immediate secret synchronization
 * [dso system](dso_system.md)	 - System-level DSO management
+* [dso ui](dso_ui.md)	 - Show whether the Web UI is available, where, and what to do next (read-only)
 * [dso up](dso_up.md)	 - Deploy a stack and automatically start the DSO agent
 * [dso validate](dso_validate.md)	 - Validate a DSO-managed Compose project (read-only, safe for CI)
 * [dso version](dso_version.md)	 - Print the version number of DSO

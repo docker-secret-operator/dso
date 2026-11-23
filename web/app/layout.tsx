@@ -4,6 +4,7 @@ import './globals.css'
 import { AppShell } from '@/components/app-shell'
 import { ToastSystemProvider } from '@/components/toast-provider'
 import { cn } from '@/lib/utils'
+import { THEME_INIT_SCRIPT } from '@/lib/theme'
 
 const fontSans = Plus_Jakarta_Sans({
   subsets: ['latin'],
@@ -37,7 +38,10 @@ export default function RootLayout({
   children: React.ReactNode
 }) {
   return (
-    <html lang="en">
+    <html lang="en" data-theme="dark" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
       <body className={cn(fontSans.variable, fontMono.variable, 'font-sans')}>
         <ToastSystemProvider>
           <AppShell>{children}</AppShell>

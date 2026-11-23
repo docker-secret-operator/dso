@@ -33,7 +33,11 @@ func runAuditVerify(t *testing.T, args ...string) (string, int) {
 
 func writeAudit(t *testing.T, n int) string {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "audit.jsonl")
+	sd := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(sd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(sd, "audit.jsonl")
 	d, err := audit.OpenDurable(p)
 	if err != nil {
 		t.Fatal(err)
@@ -106,25 +110,29 @@ func TestStartDurableAudit_BestEffortOnFailureAndInstallsOnSuccess(t *testing.T)
 	core, logs := observer.New(zap.ErrorLevel)
 	logger := zap.New(core)
 
-	// Failure: a group/world-accessible file is refused; the agent must go on.
-	bad := filepath.Join(t.TempDir(), "audit.jsonl")
+	// Failure: a group/world-accessible file is refused, and startup must fail (durable audit is required).
+	badDir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(badDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(badDir, "audit.jsonl")
 	if err := os.WriteFile(bad, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if closeFn := startDurableAudit(logger, bad); closeFn != nil {
-		t.Fatal("failure must return no teardown")
+	if closeFn, err := startDurableAudit(logger, bad); err == nil || closeFn != nil {
+		t.Fatal("failure must return an error and no teardown")
 	}
 	if audit.DurablePath() != "" || audit.CurrentDurableStatus().Enabled {
 		t.Fatal("no sink may be installed after a failed open")
 	}
-	if logs.FilterMessageSnippet("NOT being persisted").Len() != 1 {
+	if logs.FilterMessageSnippet("refusing to start").Len() != 1 {
 		t.Fatalf("failure must be logged loudly, got %d entries", logs.Len())
 	}
 
 	// Success: sink installed, status enabled, teardown detaches it.
 	good := filepath.Join(t.TempDir(), "state", "audit.jsonl")
-	closeFn := startDurableAudit(logger, good)
-	if closeFn == nil || audit.DurablePath() != good || !audit.CurrentDurableStatus().Enabled {
+	closeFn, gerr := startDurableAudit(logger, good)
+	if gerr != nil || closeFn == nil || audit.DurablePath() != good || !audit.CurrentDurableStatus().Enabled {
 		t.Fatal("sink not installed")
 	}
 	closeFn()

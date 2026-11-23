@@ -326,24 +326,30 @@ func (m *Manager) isTrustedProxy(ip net.IP) bool {
 // leftmost are client-controlled and spoofable). Any parse problem falls back
 // to the socket peer.
 func (m *Manager) clientKey(r *http.Request) string {
+	return throttleKey(m.clientIP(r))
+}
+
+// clientIP resolves the client address with the trusted-proxy rules described on
+// clientKey, without the IPv6 /64 folding used for throttling.
+func (m *Manager) clientIP(r *http.Request) string {
 	peer := clientKeyFromRequest(r)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	peerIP := net.ParseIP(peer)
 	if len(m.trustedProxies) == 0 || peerIP == nil || !m.isTrustedProxy(peerIP) {
-		return throttleKey(peer)
+		return peer
 	}
 	hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
 	for i := len(hops) - 1; i >= 0; i-- {
 		ip := net.ParseIP(strings.TrimSpace(hops[i]))
 		if ip == nil {
-			return throttleKey(peer)
+			return peer
 		}
 		if !m.isTrustedProxy(ip) {
-			return throttleKey(ip.String())
+			return ip.String()
 		}
 	}
-	return throttleKey(peer)
+	return peer
 }
 
 // ErrTooManyLoginAttempts is returned by LoginFromRequest when the calling
@@ -384,7 +390,8 @@ func (m *Manager) LoginFromRequest(r *http.Request, username, password string) (
 	}
 	defer res.finish(outcomeNeutral) // panic safety net; no-op after an explicit finish
 
-	sess, err := m.Login(username, password)
+	ci := ClientInfo{UserAgent: r.UserAgent(), IP: m.clientIP(r)}
+	sess, err := m.login(username, password, ci)
 	switch err {
 	case nil:
 		res.finish(outcomeSuccess)

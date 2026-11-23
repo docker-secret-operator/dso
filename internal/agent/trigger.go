@@ -24,6 +24,11 @@ import (
 )
 
 type TriggerEngine struct {
+	// stateDir is the directory this engine's journal (rotations.json) lives in,
+	// recorded even when the state tracker failed to initialise, so read-only
+	// views (the REST recovery, delivery and readiness endpoints) inspect the
+	// SAME directory the agent writes rather than assuming a default.
+	stateDir          string
 	Cache             *SecretCache
 	LimitCache        *LimitEnforcingCache // optional; when set, ExecuteRotation writes through it
 	Store             *providers.SecretStoreManager
@@ -166,7 +171,25 @@ const (
 )
 
 // DurableAuditPath is where the agent keeps its append-only audit file.
-func DurableAuditPath() string { return filepath.Join(defaultTriggerStateDir, "audit.jsonl") }
+func DurableAuditPath() string {
+	dir := defaultTriggerStateDir
+	// Test-only (-tags dsofault): the crash harness gives each real agent process its own state
+	// directory, and the audit ledger must live there, never in the machine's real /var/lib/dso/state.
+	// In a normal build Param never overrides anything.
+	if v, ok := faultinject.Param("state_dir"); ok {
+		dir = v
+	}
+	return filepath.Join(dir, "audit.jsonl")
+}
+
+// StateDir returns the directory holding this engine's rotation journal ("" on a
+// nil engine). It is the single source the read-only API uses to find the journal.
+func (t *TriggerEngine) StateDir() string {
+	if t == nil {
+		return ""
+	}
+	return t.stateDir
+}
 
 func NewTriggerEngine(cache *SecretCache, storeManager *providers.SecretStoreManager, rw *watcher.ReloaderController, logger *zap.Logger, cfg *config.Config, dockerCli *client.Client) (*TriggerEngine, error) {
 	stateDir, lockDir := defaultTriggerStateDir, defaultTriggerLockDir
@@ -262,6 +285,7 @@ func NewTriggerEngineWithDirs(cache *SecretCache, storeManager *providers.Secret
 	}
 
 	return &TriggerEngine{
+		stateDir:          stateDir,
 		guard:             guard,
 		Cache:             cache,
 		Store:             storeManager,

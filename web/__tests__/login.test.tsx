@@ -67,4 +67,38 @@ describe('LoginPage', () => {
     render(<LoginPage />)
     expect(screen.getByText(/session expired/i)).toBeInTheDocument()
   })
+  describe('themes and layout', () => {
+    beforeEach(() => {
+      localStorage.clear()
+      document.documentElement.dataset.theme = 'dark'
+    })
+
+    it('uses the theme already applied to the page (dark)', () => {
+      const { container } = render(<LoginPage />)
+      expect(container.querySelector('.login-theme')?.getAttribute('data-theme')).toBe('dark')
+    })
+
+    it('toggles to the light theme, remembers it, and can toggle back', async () => {
+      const { container } = render(<LoginPage />)
+      const user = userEvent.setup()
+      await user.click(screen.getByRole('button', { name: /switch to light theme/i }))
+      expect(container.querySelector('.login-theme')?.getAttribute('data-theme')).toBe('light')
+      expect(localStorage.getItem('dso-theme')).toBe('light')
+      await user.click(screen.getByRole('button', { name: /switch to dark theme/i }))
+      expect(container.querySelector('.login-theme')?.getAttribute('data-theme')).toBe('dark')
+    })
+
+    it('starts light when the page was set to light before paint', () => {
+      document.documentElement.dataset.theme = 'light'
+      const { container } = render(<LoginPage />)
+      expect(container.querySelector('.login-theme')?.getAttribute('data-theme')).toBe('light')
+    })
+
+    it('puts the sign-in form after the product content', () => {
+      const { container } = render(<LoginPage />)
+      const about = screen.getByRole('region', { name: /about dso/i })
+      const form = container.querySelector('form') as HTMLElement
+      expect(about.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+  })
 })

@@ -2,12 +2,33 @@ import * as React from 'react'
 
 import { cn } from '@/lib/utils'
 
-const Table = React.forwardRef<HTMLTableElement, React.HTMLAttributes<HTMLTableElement>>(
-  ({ className, ...props }, ref) => (
-    <div className="w-full overflow-x-auto">
-      <table ref={ref} className={cn('w-full text-xs sm:text-sm', className)} {...props} />
-    </div>
-  )
+interface TableProps extends React.HTMLAttributes<HTMLTableElement> {
+  /**
+   * Accessible name for the horizontally scrollable region that wraps the table.
+   * Defaults to the table's own `aria-label`. Give each table a distinct name:
+   * the wrapper is a keyboard-focusable landmark region, and a region without a
+   * name (or with a generic or duplicated one) is not announced usefully.
+   */
+  regionLabel?: string
+}
+
+const Table = React.forwardRef<HTMLTableElement, TableProps>(
+  ({ className, regionLabel, ...props }, ref) => {
+    const label = regionLabel ?? props['aria-label']
+    return (
+      // A scrollable region must be reachable by keyboard (WCAG 2.1.1), else a
+      // table wider than its container cannot be scrolled without a mouse. It is
+      // exposed as a named region when a label is available.
+      <div
+        className="w-full overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        tabIndex={0}
+        role={label ? 'region' : undefined}
+        aria-label={label}
+      >
+        <table ref={ref} className={cn('w-full text-xs sm:text-sm', className)} {...props} />
+      </div>
+    )
+  }
 )
 Table.displayName = 'Table'
 
@@ -42,7 +63,9 @@ const TableHead = React.forwardRef<HTMLTableCellElement, React.ThHTMLAttributes<
     <th
       ref={ref}
       className={cn(
-        'py-2.5 pr-4 text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/80',
+        // Full-strength muted-foreground: the former /80 measured 4.16:1 on the card
+        // surface (< WCAG AA 4.5:1 for 11px text); the token itself is 5.89:1.
+        'py-2.5 pr-4 text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground',
         className
       )}
       {...props}

@@ -13,7 +13,11 @@ import (
 
 func auditFileFixture(t *testing.T, n int) string {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "audit.jsonl")
+	sd := filepath.Join(t.TempDir(), "state") // private: the writer refuses group/other-writable directories
+	if err := os.Mkdir(sd, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(sd, "audit.jsonl")
 	d, err := audit.OpenDurable(p)
 	if err != nil {
 		t.Fatal(err)

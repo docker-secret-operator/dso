@@ -30,6 +30,7 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ProviderIcon } from '@/components/provider-icon'
+import { PageContainer, PageHeader } from '@/components/page-header'
 import { cn } from '@/lib/utils'
 
 type SortKey = 'timestamp' | 'user' | 'event_type' | 'status'
@@ -302,45 +303,41 @@ export function AuditContent() {
         : 'neutral'
 
   return (
-    <div className="w-full max-w-[1440px] mx-auto px-6 lg:px-8 py-6 space-y-6">
-      {/* Page Header */}
-      <header className="space-y-4 border-b border-border/70 pb-5">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-2xl font-bold tracking-tight text-foreground">Audit</h1>
-              <span className="rounded-md border border-border/60 bg-secondary/60 px-2 py-0.5 text-[11px] font-mono text-muted-foreground">
-                {events.length} Runtime Entries
+    <PageContainer>
+      <PageHeader
+        title="Audit"
+        badge={
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-md border border-border/60 bg-secondary/60 px-2 py-0.5 text-[11px] font-mono text-muted-foreground">
+              {events.length} Runtime Entries
+            </span>
+            {auditStatus?.durable_enabled ? (
+              <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-mono text-emerald-400 font-medium">
+                Durable Ledger: Active
               </span>
-              {auditStatus?.durable_enabled ? (
-                <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-mono text-emerald-400 font-medium">
-                  Durable Ledger: Active
-                </span>
-              ) : (
-                <span className="rounded-md border border-border/60 bg-secondary/40 px-2 py-0.5 text-[11px] font-mono text-muted-foreground">
-                  Durable Ledger: Not Active
-                </span>
-              )}
-              {verifyResult && (
-                <span
-                  className={cn(
-                    'rounded-md border px-2 py-0.5 text-[11px] font-mono font-medium',
-                    verifyResult.status === 'verified'
-                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
-                      : verifyResult.status === 'integrity_failure'
-                        ? 'border-rose-500/30 bg-rose-500/10 text-rose-400'
-                        : 'border-border/60 bg-secondary/40 text-muted-foreground'
-                  )}
-                >
-                  {verificationStatusLabel}
-                </span>
-              )}
-            </div>
-            <p className="mt-1 text-xs sm:text-sm text-muted-foreground">
-              Track security-relevant operations, administrative access, and cryptographically hash-chained audit evidence.
-            </p>
+            ) : (
+              <span className="rounded-md border border-border/60 bg-secondary/40 px-2 py-0.5 text-[11px] font-mono text-muted-foreground">
+                Durable Ledger: Not Active
+              </span>
+            )}
+            {verifyResult && (
+              <span
+                className={cn(
+                  'rounded-md border px-2 py-0.5 text-[11px] font-mono font-medium',
+                  verifyResult.status === 'verified'
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
+                    : verifyResult.status === 'integrity_failure'
+                      ? 'border-rose-500/30 bg-rose-500/10 text-rose-400'
+                      : 'border-border/60 bg-secondary/40 text-muted-foreground'
+                )}
+              >
+                {verificationStatusLabel}
+              </span>
+            )}
           </div>
-
+        }
+        description="Track security-relevant operations, administrative access, and cryptographically hash-chained audit evidence."
+        actions={
           <div className="flex flex-wrap items-center gap-3">
             {auditStatus?.durable_enabled && (
               <Button
@@ -378,11 +375,12 @@ export function AuditContent() {
               Refresh
             </Button>
           </div>
-        </div>
+        }
+      />
 
-        {/* Cryptographic Assurance & Evidence Preservation Banner */}
-        <div className="space-y-2 rounded-lg border border-violet-500/20 bg-violet-500/5 px-4 py-3 text-xs text-muted-foreground">
-          <div className="flex items-start gap-2.5">
+      {/* Cryptographic Assurance & Evidence Preservation Banner */}
+      <div className="space-y-2 rounded-lg border border-violet-500/20 bg-violet-500/5 px-4 py-3 text-xs text-muted-foreground -mt-2">
+        <div className="flex items-start gap-2.5">
             <ShieldCheck className="h-4 w-4 shrink-0 text-violet-400 mt-0.5" />
             <div className="space-y-1">
               <p className="font-semibold text-foreground">
@@ -414,7 +412,6 @@ export function AuditContent() {
             </div>
           </div>
         </div>
-      </header>
 
       {/* Loading State */}
       {loading && (
@@ -665,7 +662,7 @@ export function AuditContent() {
           </Card>
         </div>
       )}
-    </div>
+    </PageContainer>
   )
 }
 

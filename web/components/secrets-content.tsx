@@ -28,6 +28,7 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ProviderIcon } from '@/components/provider-icon'
+import { PageContainer, PageHeader, RefreshControl } from '@/components/page-header'
 import { useWebSocket, type Event as LiveEvent } from '@/hooks/useWebSocket'
 import { latestRotationOutcomes } from '@/lib/rotation-events'
 import { cn } from '@/lib/utils'
@@ -353,45 +354,30 @@ export function SecretsContent() {
   )
 
   return (
-    <div className="w-full max-w-[1440px] mx-auto px-6 lg:px-8 py-6 space-y-6">
-      <header className="space-y-4 border-b border-border/70 pb-5">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <div className="flex items-center gap-2.5">
-              <h1 className="text-2xl font-bold tracking-tight text-foreground">Secrets</h1>
-              {!state.error && state.data && (
-                <span className="rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-mono font-medium text-primary">
-                  {state.data.total_count} Configured
-                </span>
-              )}
-            </div>
-            <p className="mt-1 text-xs sm:text-sm text-muted-foreground">
-              Manage configured secrets and inspect their runtime delivery and lifecycle status.
-            </p>
-          </div>
+    <PageContainer>
+      <PageHeader
+        title="Secrets"
+        badge={
+          !state.error && state.data ? (
+            <span className="rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-[11px] font-mono font-medium text-primary">
+              {state.data.total_count} Configured
+            </span>
+          ) : undefined
+        }
+        description="Manage configured secrets and inspect their runtime delivery and lifecycle status."
+        actions={
+          <RefreshControl
+            lastUpdated={lastUpdated}
+            loading={refreshing || state.loading}
+            onRefresh={handleRefresh}
+          />
+        }
+      />
 
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="text-xs font-mono text-muted-foreground/70">
-              {lastUpdated ? `Updated ${formatDistanceToNow(lastUpdated, { addSuffix: true })}` : 'Live'}
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleRefresh}
-              disabled={refreshing || state.loading}
-              className="h-8 gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
-            >
-              <RefreshCcw className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')} />
-              <span>Refresh</span>
-            </Button>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 rounded-lg border border-border/60 bg-secondary/30 px-3.5 py-2 text-xs text-muted-foreground">
-          <ShieldCheck className="h-4 w-4 text-primary shrink-0" />
-          <span>Secret values are never shown in this console. The inventory displays configuration and runtime metadata only.</span>
-        </div>
-      </header>
+      <div className="flex items-center gap-2 rounded-lg border border-border/60 bg-secondary/30 px-3.5 py-2 text-xs text-muted-foreground -mt-2">
+        <ShieldCheck className="h-4 w-4 text-primary shrink-0" />
+        <span>Secret values are never shown in this console. The inventory displays configuration and runtime metadata only.</span>
+      </div>
 
       {state.loading && (
         <div data-testid="secrets-loading" aria-busy="true" className="space-y-4">
@@ -695,7 +681,7 @@ export function SecretsContent() {
           data-testid="rotate-confirm-dialog"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm px-4"
         >
-          <Card className="w-full max-w-md border-border/80 bg-[#111927]/95 shadow-2xl backdrop-blur-md">
+          <Card className="w-full max-w-md border-border/80 bg-card/95 shadow-2xl backdrop-blur-md">
             <CardContent className="p-6">
               <div className="flex items-start gap-3">
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-400">
@@ -735,7 +721,7 @@ export function SecretsContent() {
           </Card>
         </div>
       )}
-    </div>
+    </PageContainer>
   )
 }
 

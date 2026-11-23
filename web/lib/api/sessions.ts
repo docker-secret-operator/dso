@@ -12,6 +12,14 @@ export interface SessionInfo {
   created_at: string
   last_seen_at: string
   current: boolean
+  /** Server-computed deadlines (RFC 3339). Absent when talking to an older server. */
+  idle_expires_at?: string
+  absolute_expires_at?: string
+  status?: 'active' | 'expired'
+  /** Browser-reported User-Agent at login (client-supplied text, not a verified device). */
+  user_agent?: string
+  /** Address the login came from, under the server's trusted-proxy rules. */
+  client_ip?: string
 }
 
 export async function fetchSessions(): Promise<SessionInfo[]> {

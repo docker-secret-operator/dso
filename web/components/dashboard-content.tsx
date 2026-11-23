@@ -25,8 +25,8 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { StatusBadge } from '@/components/ui/status-badge'
+import { PageContainer, PageHeader, RefreshControl } from '@/components/page-header'
 import { cn } from '@/lib/utils'
-import { formatDistanceToNow } from 'date-fns'
 import Link from 'next/link'
 
 interface CoreState {
@@ -179,54 +179,39 @@ export function DashboardContent() {
   const previewSecrets: SecretSummary[] = core.secrets?.active_secrets.slice(0, 5) ?? []
 
   return (
-    <div className="w-full max-w-[1440px] mx-auto px-6 lg:px-8 py-6 space-y-6">
-      <header className="space-y-4 border-b border-border/70 pb-5">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <div className="flex items-center gap-2.5">
-              <h1 className="text-2xl font-bold tracking-tight text-foreground">DSO Dashboard</h1>
-              <span className="rounded-md border border-primary/25 bg-primary/10 px-2 py-0.5 text-[11px] font-mono font-medium text-primary">
-                Control Plane
-              </span>
-            </div>
-            <p className="mt-1 text-xs sm:text-sm text-muted-foreground">
-              Docker Secret Operator — runtime secret operations, container injection status, and rotation health.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="text-xs font-mono text-muted-foreground/70">
-              {lastUpdated ? `Updated ${formatDistanceToNow(lastUpdated, { addSuffix: true })}` : 'Live'}
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleRefresh}
-              disabled={refreshing || core.loading}
-              className="h-8 gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
-            >
-              <RefreshCcw className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')} />
-              <span>Refresh</span>
-            </Button>
-          </div>
-        </div>
-
-        {/* Second row: Agent and Webhook status pills */}
-        <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
-          <StatusPill
-            icon={core.healthUp ? ShieldCheck : ShieldAlert}
-            label="Agent"
-            value={core.healthUp ? 'Up' : 'Down'}
-            tone={core.healthUp ? 'success' : 'destructive'}
+    <PageContainer>
+      <PageHeader
+        title="DSO Dashboard"
+        badge={
+          <span className="rounded-md border border-primary/25 bg-primary/10 px-2 py-0.5 text-[11px] font-mono font-medium text-primary">
+            Control Plane
+          </span>
+        }
+        description="Docker Secret Operator — runtime secret operations, container injection status, and rotation health."
+        actions={
+          <RefreshControl
+            lastUpdated={lastUpdated}
+            loading={refreshing || core.loading}
+            onRefresh={handleRefresh}
           />
-          <StatusPill
-            icon={Radio}
-            label="Webhook"
-            value={core.discovery?.webhook_enabled ? 'Enabled' : 'Disabled'}
-            tone={core.discovery?.webhook_enabled ? 'success' : 'neutral'}
-          />
-        </div>
-      </header>
+        }
+      />
+
+      {/* Agent and Webhook status pills */}
+      <div className="flex flex-wrap items-center gap-2.5 -mt-2">
+        <StatusPill
+          icon={core.healthUp ? ShieldCheck : ShieldAlert}
+          label="Agent"
+          value={core.healthUp ? 'Up' : 'Down'}
+          tone={core.healthUp ? 'success' : 'destructive'}
+        />
+        <StatusPill
+          icon={Radio}
+          label="Webhook"
+          value={core.discovery?.webhook_enabled ? 'Enabled' : 'Disabled'}
+          tone={core.discovery?.webhook_enabled ? 'success' : 'neutral'}
+        />
+      </div>
 
       {core.loading && (
         <div data-testid="dashboard-loading" aria-busy="true" className="space-y-5">
@@ -553,7 +538,7 @@ export function DashboardContent() {
             </div>
           </div>
         )}
-    </div>
+    </PageContainer>
   )
 }
 

@@ -124,6 +124,7 @@ docs/audit
 *.db-journal
 *.rvf
 *.rvf.lock
+.dso-owner-id.lock
 .swarm/
 **/.swarm/
 local-secrets/

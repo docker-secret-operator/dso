@@ -19,8 +19,11 @@ import (
 	"net"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -61,6 +64,48 @@ type Session struct {
 	Username   string
 	CreatedAt  time.Time
 	LastSeenAt time.Time
+	// UserAgent is the User-Agent the browser reported at login, sanitized and
+	// bounded. It is client-reported text, never a verified device identity.
+	UserAgent string `json:"-"`
+	// ClientIP is the client address at login, resolved with the same
+	// trusted-proxy rules as login throttling. Held in memory only; never logged.
+	ClientIP string `json:"-"`
+}
+
+// ClientInfo is what the login request reveals about the client.
+type ClientInfo struct {
+	UserAgent string
+	IP        string
+}
+
+// validIP returns s only when it is a literal IP address, so nothing else is ever stored
+// or shown as a client address.
+func validIP(s string) string {
+	if ip := net.ParseIP(s); ip != nil {
+		return ip.String()
+	}
+	return ""
+}
+
+// maxUserAgentLen bounds the stored User-Agent.
+const maxUserAgentLen = 256
+
+// sanitizeUserAgent drops control and non-printable characters and bounds the length so
+// a hostile header cannot inject structure into what the operator sees.
+func sanitizeUserAgent(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || !unicode.IsPrint(r) {
+			return -1
+		}
+		return r
+	}, s)
+	if len(s) > maxUserAgentLen {
+		s = s[:maxUserAgentLen]
+		for !utf8.ValidString(s) && len(s) > 0 {
+			s = s[:len(s)-1]
+		}
+	}
+	return s
 }
 
 // Manager holds the single operator credential and the in-memory session
@@ -140,6 +185,10 @@ func HashPassword(plaintext string) (string, error) {
 // Login verifies the submitted credential against the single configured
 // operator identity and, on success, creates a new session and returns it.
 func (m *Manager) Login(username, password string) (*Session, error) {
+	return m.login(username, password, ClientInfo{})
+}
+
+func (m *Manager) login(username, password string, ci ClientInfo) (*Session, error) {
 	if username == "" || password == "" || m.username == "" || m.passwordHash == "" {
 		return nil, ErrInvalidCredentials
 	}
@@ -162,6 +211,8 @@ func (m *Manager) Login(username, password string) (*Session, error) {
 		Username:   username,
 		CreatedAt:  now,
 		LastSeenAt: now,
+		UserAgent:  sanitizeUserAgent(ci.UserAgent),
+		ClientIP:   validIP(ci.IP),
 	}
 
 	m.mu.Lock()
@@ -380,4 +431,80 @@ func (m *Manager) RevokeByID(id, keepToken string) (revoked, isCurrent bool) {
 		return true, false
 	}
 	return false, false
+}
+
+// Policy is the session and login policy this Manager enforces, for display. It carries
+// no secrets.
+type Policy struct {
+	IdleTimeout        time.Duration
+	MaxLifetime        time.Duration // zero means no absolute cap
+	Capacity           int
+	Secure             bool // whether issued cookies carry the Secure attribute
+	MaxLoginFailures   int
+	LoginFailureWindow time.Duration
+}
+
+// Policy reports the enforced policy.
+func (m *Manager) Policy() Policy {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return Policy{
+		IdleTimeout:        m.idleTimeout,
+		MaxLifetime:        m.maxLifetime,
+		Capacity:           MaxConcurrentSessions,
+		Secure:             m.Secure,
+		MaxLoginFailures:   maxLoginFailures,
+		LoginFailureWindow: loginFailureWindow,
+	}
+}
+
+// SessionSnapshot is a lock-consistent copy of one session for display. It never
+// carries the token; ID is the opaque SessionID.
+type SessionSnapshot struct {
+	ID                string
+	Username          string
+	CreatedAt         time.Time
+	LastSeenAt        time.Time
+	IdleExpiresAt     time.Time
+	AbsoluteExpiresAt time.Time // zero when there is no absolute cap
+	Expired           bool
+	UserAgent         string
+	ClientIP          string
+}
+
+// Snapshots returns every session still held (oldest first) with its expiry times,
+// copied under the lock so a concurrent request cannot race the reader. It does not
+// refresh timers or remove anything.
+func (m *Manager) Snapshots() []SessionSnapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	out := make([]SessionSnapshot, 0, len(m.sessions))
+	for token, sess := range m.sessions {
+		snap := SessionSnapshot{
+			ID:            SessionID(token),
+			Username:      sess.Username,
+			CreatedAt:     sess.CreatedAt,
+			LastSeenAt:    sess.LastSeenAt,
+			IdleExpiresAt: sess.LastSeenAt.Add(m.idleTimeout),
+			UserAgent:     sess.UserAgent,
+			ClientIP:      sess.ClientIP,
+		}
+		if m.maxLifetime > 0 {
+			snap.AbsoluteExpiresAt = sess.CreatedAt.Add(m.maxLifetime)
+		}
+		snap.Expired = now.Sub(sess.LastSeenAt) > m.idleTimeout ||
+			(m.maxLifetime > 0 && now.Sub(sess.CreatedAt) > m.maxLifetime)
+		out = append(out, snap)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out
+}
+
+// Now returns the Manager's current time (the server clock the expiry times are
+// measured against).
+func (m *Manager) Now() time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.now()
 }

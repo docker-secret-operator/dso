@@ -21,6 +21,7 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { cn } from '@/lib/utils'
+import { PageContainer, PageHeader, RefreshControl } from '@/components/page-header'
 
 interface ContainersState {
   loading: boolean
@@ -123,12 +124,14 @@ export function ContainersContent() {
   const [dsoStateFilter, setDsoStateFilter] = useState<DsoStateFilter>('all')
   const [sort, setSort] = useState<{ key: SortKey; direction: SortDirection }>({ key: 'name', direction: 'asc' })
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null)
 
   const load = useCallback(async () => {
     setState((s) => ({ ...s, loading: true, error: null }))
     try {
       const data = await fetchContainers()
       setState({ loading: false, error: null, data: data.containers })
+      setLastUpdated(new Date())
     } catch (err) {
       setState((s) => ({
         ...s,
@@ -227,12 +230,13 @@ export function ContainersContent() {
   )
 
   return (
-    <div className="px-6 py-5">
-      <div className="mx-auto max-w-6xl space-y-4">
-        <header>
-          <h1 className="text-lg font-semibold text-foreground">Containers</h1>
-          <p className="mt-0.5 text-sm text-muted-foreground">Monitor Docker workloads managed by DSO.</p>
-        </header>
+    <PageContainer>
+      <div className="space-y-6">
+        <PageHeader
+          title="Containers"
+          description="Monitor Docker workloads managed by DSO."
+          actions={<RefreshControl lastUpdated={lastUpdated} loading={state.loading} onRefresh={load} />}
+        />
 
         {state.loading && (
           <div data-testid="containers-loading" aria-busy="true" className="space-y-4">
@@ -430,7 +434,7 @@ export function ContainersContent() {
           </>
         )}
       </div>
-    </div>
+    </PageContainer>
   )
 }
 

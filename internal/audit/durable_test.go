@@ -58,6 +58,7 @@ func TestDurable_TamperingDetected(t *testing.T) {
 	if _, err := ReadVerified(p); !errors.Is(err, ErrChain) {
 		t.Fatalf("edit not detected: %v", err)
 	}
+	_ = d.Close() // a restart: the previous owner is gone and has released the lock
 	if _, err := OpenDurable(p); !errors.Is(err, ErrChain) {
 		t.Fatalf("open must refuse a broken chain: %v", err)
 	}
@@ -212,7 +213,8 @@ func TestDurable_UnrecoverableRollbackDisablesSinkInsteadOfCorrupting(t *testing
 	if err := d.Append("three", "op", "", "", "", "success"); err == nil {
 		t.Fatal("sink must stay disabled after an unrecoverable failure")
 	}
-	// The file still ends in a torn tail, which a restart discards.
+	// The file still ends in a torn tail, which a restart (new owner, old one gone) discards.
+	_ = d.Close()
 	if _, err := OpenDurable(p); err != nil {
 		t.Fatalf("restart must recover from the torn tail: %v", err)
 	}

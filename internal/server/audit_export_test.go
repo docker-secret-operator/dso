@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -34,7 +33,7 @@ func TestAuditExport_DisabledIs503AndAnonymousIs401(t *testing.T) {
 }
 
 func TestAuditExport_StreamsVerifiedChainAndRefusesTamper(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "audit.jsonl")
+	p := privateLedgerPath(t)
 	d, err := audit.OpenDurable(p)
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +80,7 @@ func TestAuditStatus_ReportsSinkAndFailuresWithoutVerifying(t *testing.T) {
 	if m := get(); m["durable_enabled"] != false {
 		t.Fatalf("no sink: %v", m)
 	}
-	p := filepath.Join(t.TempDir(), "audit.jsonl")
+	p := privateLedgerPath(t)
 	d, err := audit.OpenDurable(p)
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +131,7 @@ func TestAuditVerify_OutcomesAndAuth(t *testing.T) {
 	}
 
 	// 3. When sink is enabled with valid chain -> verified
-	p := filepath.Join(t.TempDir(), "audit.jsonl")
+	p := privateLedgerPath(t)
 	d, err := audit.OpenDurable(p)
 	if err != nil {
 		t.Fatal(err)

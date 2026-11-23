@@ -6,7 +6,6 @@ import {
   Plug,
   Webhook,
   Database,
-  RefreshCcw,
   ShieldCheck,
   AlertCircle,
   CheckCircle2,
@@ -22,7 +21,6 @@ import {
   Info,
   type LucideIcon,
 } from 'lucide-react'
-import { formatDistanceToNow } from 'date-fns'
 
 import { fetchIntegrations, testNotifications, type IntegrationInfo } from '@/lib/api/integrations'
 import { fetchConfigRaw } from '@/lib/api/config'
@@ -33,6 +31,7 @@ import { StatusBadge } from '@/components/ui/status-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { ProviderIcon } from '@/components/provider-icon'
+import { PageContainer, PageHeader, RefreshControl } from '@/components/page-header'
 import { cn } from '@/lib/utils'
 
 type TestPhase = 'idle' | 'testing' | 'success' | 'failure'
@@ -264,57 +263,44 @@ export function IntegrationsContent() {
   }
 
   return (
-    <div className="w-full max-w-[1440px] mx-auto px-6 lg:px-8 py-6 space-y-6">
+    <PageContainer>
       {/* Page Header */}
-      <header className="space-y-4 border-b border-border/70 pb-5">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-2xl font-bold tracking-tight text-foreground">Integrations</h1>
-              <span className="rounded-md border border-border/60 bg-secondary/60 px-2 py-0.5 text-[11px] font-mono text-muted-foreground">
-                {totalConfiguredPoints} Integration Points
-              </span>
-              <span
-                className={cn(
-                  'rounded-md border px-2 py-0.5 text-[11px] font-mono font-medium',
-                  activeEnabledPoints > 0
-                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
-                    : 'border-border/50 bg-secondary/40 text-muted-foreground'
-                )}
-              >
-                {activeEnabledPoints} of {totalConfiguredPoints} Active
-              </span>
-            </div>
-            <p className="mt-1 text-xs sm:text-sm text-muted-foreground">
-              Manage configured secret providers and external notification connections.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="text-xs font-mono text-muted-foreground/70">
-              {lastUpdated ? `Updated ${formatDistanceToNow(lastUpdated, { addSuffix: true })}` : 'Live'}
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleRefresh}
-              disabled={refreshing || loading}
-              className="h-8 gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+      <PageHeader
+        title="Integrations"
+        badge={
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-md border border-border/60 bg-secondary/60 px-2 py-0.5 text-[11px] font-mono text-muted-foreground">
+              {totalConfiguredPoints} Integration Points
+            </span>
+            <span
+              className={cn(
+                'rounded-md border px-2 py-0.5 text-[11px] font-mono font-medium',
+                activeEnabledPoints > 0
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
+                  : 'border-border/50 bg-secondary/40 text-muted-foreground'
+              )}
             >
-              <RefreshCcw className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')} />
-              <span>Refresh</span>
-            </Button>
+              {activeEnabledPoints} of {totalConfiguredPoints} Active
+            </span>
           </div>
-        </div>
+        }
+        description="Manage configured secret providers and external notification connections."
+        actions={
+          <RefreshControl
+            lastUpdated={lastUpdated}
+            loading={refreshing || loading}
+            onRefresh={handleRefresh}
+          />
+        }
+      />
 
-        {/* Security assurance banner */}
-        <div className="flex items-center gap-2.5 rounded-lg border border-border/60 bg-secondary/30 px-3.5 py-2.5 text-xs text-muted-foreground/90">
+      {/* Security assurance banner */}
+      <div className="flex items-center gap-2.5 rounded-lg border border-border/60 bg-secondary/30 px-3.5 py-2.5 text-xs text-muted-foreground/90 -mt-2">
           <ShieldCheck className="h-4 w-4 shrink-0 text-[#10D6A0]" />
           <span>
             DSO never exposes provider credentials or webhook authentication tokens. This console displays integration topology, listener configuration, and delivery test capabilities.
           </span>
         </div>
-      </header>
 
       {/* Loading state skeleton */}
       {loading && (
@@ -760,6 +746,6 @@ export function IntegrationsContent() {
           </div>
         </div>
       )}
-    </div>
+    </PageContainer>
   )
 }

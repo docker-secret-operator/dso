@@ -207,7 +207,19 @@ type LoggingConfig struct {
 	Format string `yaml:"format"` // json, text
 }
 
+// AuditDurableRequired is the only accepted value of agent.audit.durable: the agent must own a
+// verified durable audit ledger or refuse to start. A best-effort mode does not exist yet; unknown
+// values (including "best_effort") fail validation rather than silently weakening audit.
+const AuditDurableRequired = "required"
+
+// AgentAuditConfig configures the agent's durable audit ledger.
+type AgentAuditConfig struct {
+	// Durable must be "required" (the default when omitted).
+	Durable string `yaml:"durable,omitempty"`
+}
+
 type AgentConfig struct {
+	Audit           AgentAuditConfig `yaml:"audit,omitempty"`
 	Cache           bool             `yaml:"cache"`
 	RefreshInterval string           `yaml:"refresh_interval"`
 	AutoSync        bool             `yaml:"auto_sync"`
@@ -437,6 +449,9 @@ func validateNativeProvider(name string, prov ProviderConfig) error {
 }
 
 func (c *Config) Validate() error {
+	if d := c.Agent.Audit.Durable; d != "" && d != AuditDurableRequired {
+		return fmt.Errorf("invalid agent.audit.durable: %q (the only supported value is %q)", d, AuditDurableRequired)
+	}
 	if c.Runtime.Mode != "" && c.Runtime.Mode != "local" && c.Runtime.Mode != "agent" {
 		return fmt.Errorf("invalid runtime.mode: %s (expected 'local' or 'agent')", c.Runtime.Mode)
 	}
