@@ -32,6 +32,7 @@ func newTestRESTServer(t *testing.T) (*RESTServer, string) {
 	// would pick up unrelated history from any actual dso agent process
 	// running on the same host.
 	return &RESTServer{
+		gate:       testGate{},
 		Cache:      agent.NewSecretCache(5 * time.Minute),
 		Logger:     zap.NewNop(),
 		Hub:        NewHub(zap.NewNop()),
@@ -54,7 +55,7 @@ func TestRESTServer_DualAuth_BearerTokenAllowed(t *testing.T) {
 func TestRESTServer_DualAuth_SessionCookieAllowed(t *testing.T) {
 	s, _ := newTestRESTServer(t)
 
-	sess, err := s.WebUIAuth.Login("operator", "correct-horse")
+	sess, err := loginSession(s, "operator", "correct-horse")
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}
@@ -134,7 +135,7 @@ func TestRESTServer_Login_WrongPassword_Unauthorized(t *testing.T) {
 
 func TestRESTServer_Logout_ClearsCookie(t *testing.T) {
 	s, _ := newTestRESTServer(t)
-	sess, err := s.WebUIAuth.Login("operator", "correct-horse")
+	sess, err := loginSession(s, "operator", "correct-horse")
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}
@@ -155,7 +156,7 @@ func TestRESTServer_Logout_ClearsCookie(t *testing.T) {
 
 func TestRESTServer_Session_ValidCookie_Authenticated(t *testing.T) {
 	s, _ := newTestRESTServer(t)
-	sess, err := s.WebUIAuth.Login("operator", "correct-horse")
+	sess, err := loginSession(s, "operator", "correct-horse")
 	if err != nil {
 		t.Fatalf("Login: %v", err)
 	}

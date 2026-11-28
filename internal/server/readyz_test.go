@@ -26,7 +26,9 @@ func readyServer(t *testing.T) (*RESTServer, string) {
 // installReadyAudit installs a real durable sink in a private directory for the test.
 func installReadyAudit(t *testing.T) {
 	t.Helper()
-	d, err := audit.OpenDurable(privateLedgerPath(t))
+	ledger := privateLedgerPath(t)
+	_ = audit.InitializeLedger(ledger) // explicit initialization (H2-C-R2)
+	d, err := audit.OpenDurable(ledger)
 	if err != nil {
 		t.Fatal(err)
 	}

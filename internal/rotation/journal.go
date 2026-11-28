@@ -4,8 +4,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
-	"time"
+	"io"
 )
 
 // Rotation transition journal.
@@ -156,13 +157,22 @@ func RotationIDFrom(ctx context.Context) string {
 	return id
 }
 
-// NewRotationID returns a fresh unique rotation identifier.
-func NewRotationID() string {
-	b := make([]byte, 8)
-	if _, err := rand.Read(b); err != nil {
-		return fmt.Sprintf("rot-%d", time.Now().UnixNano())
+// ErrNoRotationIdentity: no secure identifier could be allocated, so no NEW operation may start. It never
+// affects an existing operation, which keeps the identity it already has.
+var ErrNoRotationIdentity = errors.New("rotation: secure randomness unavailable: no operation identity")
+
+// NewRotationID returns a fresh rotation identifier drawn from crypto/rand. There is deliberately no
+// fallback of any kind (no timestamp, counter or fixed value): a failed, short or all-zero read is an error,
+// and the caller must not start the operation.
+func NewRotationID() (string, error) {
+	var b [8]byte
+	if _, err := io.ReadFull(rand.Reader, b[:]); err != nil {
+		return "", fmt.Errorf("%w: %v", ErrNoRotationIdentity, err)
 	}
-	return "rot-" + hex.EncodeToString(b)
+	if b == [8]byte{} {
+		return "", fmt.Errorf("%w: all-zero random value", ErrNoRotationIdentity)
+	}
+	return "rot-" + hex.EncodeToString(b[:]), nil
 }
 
 // LabelRotationID marks a candidate container with the rotation that created it,

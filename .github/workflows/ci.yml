@@ -64,7 +64,7 @@ jobs:
         # internal/cli ~135 s, pkg/vault ~157 s; a 4-core hosted runner is slower, and
         # bcrypt under the race detector dominates. 300 s left under 7% margin.
         run: |
-          go test -race -short -count=1 -timeout 15m ./...
+          go test -tags dsotest -race -short -count=1 -timeout 15m ./...
           echo "✅ Tests passed"
 
   # ── Stability Tests (long-running, separate job with extended timeout) ────

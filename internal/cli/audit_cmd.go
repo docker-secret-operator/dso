@@ -20,9 +20,9 @@ type auditFileVerifyJSON struct {
 	Reason      string  `json:"reason,omitempty"`
 }
 
-// NewAuditCmd is `dso audit`: read-only inspection of the agent's durable audit file.
+// NewAuditCmd is `dso audit`: inspection of the agent's durable audit file, and explicit state setup.
 func NewAuditCmd() *cobra.Command {
-	parent := &cobra.Command{Use: "audit", Short: "Inspect the agent's durable audit file"}
+	parent := &cobra.Command{Use: "audit", Short: "Inspect and set up the agent's durable audit file"}
 	var (
 		file   string
 		asJSON bool
@@ -141,6 +141,7 @@ of authenticity or completeness (see ` + "`dso audit verify --help`" + `).`,
 	export.Flags().StringVar(&expFile, "file", "", "audit file to export (default: the agent's durable audit file)")
 	export.Flags().StringVar(&expOut, "output", "", "write to this new file (mode 0600) instead of stdout")
 	parent.AddCommand(export)
+	parent.AddCommand(newAuditStateCmds(defaultAuditStateDeps())...)
 	return parent
 }
 

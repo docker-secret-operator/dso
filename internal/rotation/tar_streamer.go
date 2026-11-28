@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/docker-secret-operator/dso/internal/audit"
 	"path"
 	"sort"
 	"strings"
@@ -47,6 +48,9 @@ type FileSecretSpec struct {
 //     the daemon within the container's root; DSO cannot prevent a container-controlled
 //     link from redirecting a write inside that container.
 func StreamSecretToContainer(ctx context.Context, cli *client.Client, containerID string, targetPath string, data map[string]string, uid, gid int) error {
+	if err := audit.RequireDelivery(ctx, containerID); err != nil {
+		return err
+	}
 	buf, err := buildSecretTar(targetPath, data, uid, gid)
 	if err != nil {
 		return err

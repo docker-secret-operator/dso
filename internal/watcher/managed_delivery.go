@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/docker/docker/api/types/filters"
 	"go.uber.org/zap"
 
+	"github.com/docker-secret-operator/dso/internal/audit"
 	"github.com/docker-secret-operator/dso/internal/rotation"
 	"github.com/docker-secret-operator/dso/internal/util"
 	dsoConfig "github.com/docker-secret-operator/dso/pkg/config"
@@ -57,13 +59,42 @@ func (r *ReloaderController) providerFor(sec dsoConfig.SecretMapping) string {
 	return names[0]
 }
 
+// fileDeliveryScope lists, from the configuration only, the file secrets of target: their names, their locations
+// (without values) and their provider ("" when they differ).
+func (r *ReloaderController) fileDeliveryScope(target *TargetContainer) (names []string, locations []rotation.FileSecretSpec, provider string) {
+	if r.Config == nil {
+		return nil, nil, ""
+	}
+	first := true
+	for _, sec := range r.Config.Secrets {
+		if !slices.ContainsFunc(target.Secrets, func(ts string) bool { return strings.TrimSpace(ts) == sec.Name }) {
+			continue
+		}
+		inj := r.effectiveInject(sec)
+		if inj.Type != "file" {
+			continue
+		}
+		names = append(names, sec.Name)
+		if inj.Path != "" {
+			locations = append(locations, rotation.FileSecretSpec{Path: inj.Path})
+		}
+		if p := r.providerFor(sec); first {
+			provider, first = p, false
+		} else if p != provider {
+			provider = ""
+		}
+	}
+	sort.SliceStable(locations, func(i, j int) bool { return locations[i].Path < locations[j].Path })
+	return names, locations, provider
+}
+
 // resolveFileSpecs returns the file-secret specs target needs, from the cache.
 // Every secret whose EFFECTIVE inject type is "file" must resolve: a cache miss, an
 // empty value or a missing inject.path is an error (fail closed). nil, nil means the
 // container needs no file secret (no gate, legacy flow). Values are copied so a later
 // cache update cannot change what one rotation delivers. Each spec carries the keyed
 // version identity of exactly the copied values when a version function is wired.
-func (r *ReloaderController) resolveFileSpecs(target *TargetContainer) ([]rotation.FileSecretSpec, error) {
+func (r *ReloaderController) resolveFileSpecs(ctx context.Context, target *TargetContainer) ([]rotation.FileSecretSpec, error) {
 	if r.Config == nil {
 		return nil, nil
 	}
@@ -88,6 +119,9 @@ func (r *ReloaderController) resolveFileSpecs(target *TargetContainer) ([]rotati
 		}
 		if r.Cache == nil {
 			return nil, fmt.Errorf("%w: secret %q has no cached value (no cache)", ErrFileSecretUnavailable, sec.Name)
+		}
+		if err := audit.RequireRotation(ctx, sec.Name); err != nil {
+			return nil, fmt.Errorf("%w: secret %q: %w", ErrFileSecretUnavailable, sec.Name, err)
 		}
 		prov := r.providerFor(sec)
 		data, found := r.Cache.Get(fmt.Sprintf("%s:%s", prov, sec.Name))
@@ -261,7 +295,35 @@ func (r *ReloaderController) redeliverGated(ctx context.Context, id, name string
 		return gateSkipped
 	}
 
-	specs, err := r.resolveFileSpecs(target)
+	// Already released (the flag exists on the tmpfs): a start event that arrives after the rotation that delivered it
+	// finished, or a container this pass already served. Looked at from the configuration alone: no value is read.
+	names, locations, provider := r.fileDeliveryScope(target)
+	if len(locations) > 0 {
+		flag := rotation.FileSecretSpec{Path: rotation.GateFlagDir(locations), Data: map[string]string{rotation.GateFlagName: ""}}
+		if ops.Probe(ctx, id, flag) == nil {
+			r.gateWaiting.Delete(id)
+			return gateReleased
+		}
+	}
+	if audit.Admit(audit.AdmitSecretRelease) != nil {
+		r.Logger.Warn("Re-delivery refused by the audit mode; the gate stays closed", zap.String("id", util.ShortID(id)))
+		r.gateWaiting.Store(id, struct{}{})
+		return gateBlocked
+	}
+	// A re-delivery is a new Critical operation of its own: authorized for exactly these secrets and this container
+	// before any value is read. A retry of a delivery that did not release the gate is authorized again.
+	outcome := audit.RotationNotExecuted
+	if len(names) > 0 {
+		dctx, grant, aerr := audit.BeginDelivery(ctx, audit.DeliverySpec{Actor: "agent-redelivery", Provider: provider, Secrets: names, Destination: id})
+		if aerr != nil {
+			r.Logger.Warn("Re-delivery was not authorized; the gate stays closed", zap.String("id", util.ShortID(id)), zap.Error(aerr))
+			r.gateWaiting.Store(id, struct{}{})
+			return gateBlocked
+		}
+		ctx = dctx
+		defer func() { grant.Finish(outcome) }()
+	}
+	specs, err := r.resolveFileSpecs(ctx, target)
 	if err != nil {
 		r.Logger.Error("Gated container is waiting but its file secrets are unavailable; the gate stays closed and delivery is retried when the values are cached (fail closed)",
 			zap.String("id", util.ShortID(id)), zap.Error(err))
@@ -272,20 +334,18 @@ func (r *ReloaderController) redeliverGated(ctx context.Context, id, name string
 		r.gateWaiting.Delete(id)
 		return gateSkipped
 	}
-	// Already released (the flag exists on the tmpfs): a start event that arrives after the
-	// rotation that delivered it finished, or a container this pass already served.
-	flag := rotation.FileSecretSpec{Path: rotation.GateFlagDir(specs), Data: map[string]string{rotation.GateFlagName: ""}}
-	if ops.Probe(ctx, id, flag) == nil {
-		r.gateWaiting.Delete(id)
-		return gateReleased
-	}
 	dl := &rotation.Delivery{Ops: ops}
 	if _, err := dl.Execute(ctx, id, specs); err != nil {
+		outcome = audit.RotationFailed
+		if ops.Probe(ctx, id, rotation.FileSecretSpec{Path: rotation.GateFlagDir(specs), Data: map[string]string{rotation.GateFlagName: ""}}) == nil {
+			outcome = audit.RotationUnknown // the release may have happened
+		}
 		r.Logger.Error("Re-delivery to a gated container failed; the gate stays closed (fail closed)",
 			zap.String("id", util.ShortID(id)), zap.Error(err))
 		r.gateWaiting.Delete(id)
 		return gateFailed
 	}
+	outcome = audit.RotationCommitted
 	r.gateWaiting.Delete(id)
 	r.Logger.Info("Re-delivered file secrets to a gated container and released its gate (a re-delivery, not a rotation: no journal record, no ledger claim)",
 		zap.String("id", util.ShortID(id)), zap.Int("directories", len(specs)))
@@ -520,7 +580,10 @@ func (r *ReloaderController) RequestGateReconcile(ctx context.Context) {
 	if !r.gateScanBusy.CompareAndSwap(false, true) {
 		return
 	}
+	producerCtx, producerDone := audit.Producing(ctx)
 	go func() {
+		defer producerDone()
+		ctx := producerCtx
 		for {
 			for r.gateScanPending.Swap(false) {
 				if ctx.Err() != nil {

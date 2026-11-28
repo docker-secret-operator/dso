@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/docker-secret-operator/dso/internal/audit"
 	"regexp"
 	"strings"
 	"sync"
@@ -445,6 +446,9 @@ func (s *Service) AddVersion(ctx context.Context, projectSlug, envSlug, name str
 // logged, or left un-zeroed: it exists only inside this method's
 // transaction closure and is zeroed before the closure returns.
 func (s *Service) RollbackSecret(ctx context.Context, projectSlug, envSlug, name string, toVersion int, actor, comment string) (int, error) {
+	if err := audit.RequireSecret(ctx, "", ""); err != nil { // DENIED: decrypts a stored value
+		return 0, err
+	}
 	if err := s.Bind(ctx); err != nil {
 		return 0, err
 	}
@@ -549,6 +553,9 @@ func (v *Value) Zero() { crypto.Zero(v.Plaintext) }
 // so a row moved to another project, environment, secret or version fails
 // with ErrIntegrity.
 func (s *Service) GetValue(ctx context.Context, projectSlug, envSlug, name string, version int) (Value, error) {
+	if err := audit.RequireSecret(ctx, "", ""); err != nil { // DENIED: central values have no authorized path
+		return Value{}, err
+	}
 	if err := s.Bind(ctx); err != nil {
 		return Value{}, err
 	}

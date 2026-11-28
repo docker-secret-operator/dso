@@ -18,7 +18,7 @@ var authNames = []string{"auth_login", "auth_logout", "session_revoke", "session
 func newLedger(t *testing.T) (*DurableSink, string) {
 	t.Helper()
 	p := filepath.Join(stateDir(t), "audit.ndjson")
-	d, err := OpenDurable(p)
+	d, err := testOpen(p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,8 +226,8 @@ func TestActivity_ReplacedOrTruncatedFileForcesFullVerification(t *testing.T) {
 	}
 	_ = d.Close()
 	// replace the ledger with a different valid chain of 3 records (new inode)
-	q := filepath.Join(filepath.Dir(p), "new.ndjson")
-	d2, err := OpenDurable(q)
+	q := filepath.Join(ownedDir(t), "audit.jsonl") // a different directory: a state directory holds one ledger (H2-C)
+	d2, err := testOpen(q)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -458,7 +458,7 @@ func BenchmarkActivityWarmPage(b *testing.B) {
 	dd := filepath.Join(b.TempDir(), "state")
 	_ = os.Mkdir(dd, 0o700)
 	p := filepath.Join(dd, "a.ndjson")
-	d, _ := OpenDurable(p)
+	d, _ := testOpen(p)
 	for i := 0; i < 20000; i++ {
 		_ = d.Append("auth_login", "u", "", "", "", "success")
 	}

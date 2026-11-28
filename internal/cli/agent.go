@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/docker-secret-operator/dso/internal/audit"
+	"github.com/docker-secret-operator/dso/internal/auditgate"
 	"os"
 	"os/signal"
 	"syscall"
@@ -132,7 +133,7 @@ func NewAgentCmd() *cobra.Command {
 			if testDurableAuditPath != nil {
 				auditPath = testDurableAuditPath()
 			}
-			closeAudit, aerr := startDurableAudit(logger, auditPath)
+			closeAudit, aerr := startAgentAudit(logger, auditPath)
 			if aerr != nil {
 				return fail("durable audit ownership is required (agent.audit.durable=required)", aerr)
 			}
@@ -311,6 +312,7 @@ func NewAgentCmd() *cobra.Command {
 				runErr = fmt.Errorf("REST API server terminated unexpectedly: %w", rerr)
 				logger.Error("Stopping agent because the REST API is no longer serving", zap.Error(rerr))
 			}
+			beginAgentShutdown(stop)
 			logger.Info("Shutting down DSO Agent gracefully...")
 
 			// GRACEFUL SHUTDOWN SEQUENCE (Fix #4)
@@ -392,15 +394,73 @@ func NewAgentCmd() *cobra.Command {
 // unsafe path is returned as an error and the caller must refuse to start. There is no silent fallback to
 // non-durable auditing. On success it returns the teardown that detaches and closes the sink.
 func startDurableAudit(logger *zap.Logger, path string) (func(), error) {
-	sink, err := audit.OpenDurable(path)
+	_, teardown, err := startAuditFoundation(logger, auditgate.Config{LedgerPath: path})
+	return teardown, err
+}
+
+// startAgentAudit is the agent's one entry into durable audit. From here on this process admits no Critical
+// operation without an eligible writer, whether or not establishing one succeeds.
+func startAgentAudit(logger *zap.Logger, path string) (func(), error) {
+	audit.RequireDurable()
+	return startDurableAudit(logger, path)
+}
+
+// beginAgentShutdown first stops admission and authorization, then cancels the agent context, so that every
+// producer bound to it winds down, also when shutdown has another cause.
+func beginAgentShutdown(stop func()) {
+	audit.SealAdmission()
+	stop()
+}
+
+// startAuditFoundation is the one construction path of the agent's audit stack: configuration, ownership, state
+// verification, durable active lifecycle, workers, exactly one ready recorder, operational mode. It runs before
+// any interface is registered. cfg carries the dependency-injection seams used by tests.
+func startAuditFoundation(logger *zap.Logger, cfg auditgate.Config) (*auditgate.Controller, func(), error) {
+	path := cfg.LedgerPath
+	gate, err := auditgate.New(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := gate.Start(); err != nil {
+		return nil, nil, err
+	}
+	mode := gate.Mode()
+	if mode != auditgate.ModeReadyFoundation && mode != auditgate.ModeRecoveryRequired {
+		// Restricted: the agent registers NO interface. There is no safe restricted surface yet, so it refuses to
+		// start, exactly as before; the mode and reason are the diagnostic.
+		reason := gate.Status().Reason
+		if err = gate.StartError(); err == nil {
+			err = fmt.Errorf("audit foundation unavailable: %s", reason)
+		}
+		logger.Error("Durable audit foundation not established", zap.String("mode", mode.String()), zap.String("reason", string(reason)))
+		ctx, cancel := context.WithTimeout(context.Background(), auditShutdownTimeout)
+		defer cancel()
+		if cerr := gate.Close(ctx); cerr != nil {
+			logger.Error("Audit shutdown after the refused start is incomplete", zap.Error(cerr))
+		}
+	}
 	if err != nil {
 		if errors.Is(err, audit.ErrAuditLocked) {
 			logger.Error("Another process owns the durable audit ledger; refusing to start", zap.String("path", path), zap.Error(err))
 		} else {
 			logger.Error("Durable audit ledger unavailable; refusing to start", zap.String("path", path), zap.Error(err))
 		}
-		return nil, err
+		return nil, nil, err
 	}
-	audit.SetDurable(sink)
-	return func() { audit.SetDurable(nil); _ = sink.Close() }, nil
+	if mode == auditgate.ModeRecoveryRequired {
+		logger.Warn("Durable audit has an unresolved incident: recovery is required. Existing handlers are NOT yet gated by this mode",
+			zap.String("reason", string(gate.Status().Reason)))
+	}
+	audit.SetDurable(gate.Sink())
+	return gate, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), auditShutdownTimeout)
+		defer cancel()
+		// The sink stays installed: a late report is refused, counted and logged instead of silently vanishing.
+		if err := gate.Close(ctx); err != nil {
+			logger.Error("Audit shutdown is incomplete; the next start will require recovery", zap.Error(err))
+		}
+	}, nil
 }
+
+// auditShutdownTimeout bounds how long agent shutdown waits for audit producers and persistence.
+var auditShutdownTimeout = 15 * time.Second

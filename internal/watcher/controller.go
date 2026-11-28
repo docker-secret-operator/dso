@@ -297,11 +297,23 @@ func (r *ReloaderController) StartEventLoop(ctx context.Context) {
 	// Initialize bounded event queue (2000 max events for rotation-heavy workload, 32 workers)
 	r.eventQueue = eventqueue.NewBoundedEventQueue(r.Logger, 2000, 32, r.handleContainerEventWithContext)
 	r.eventQueue.Start(ctx)
+	// The queue's workers may still be handling an event after the context ends. One registration covers them: it is
+	// released only after every worker has returned, so no handler can report after the writer is declared quiescent.
+	workersCtx, workersDone := audit.Producing(ctx)
+	go func(queue *eventqueue.BoundedEventQueue) {
+		defer workersDone()
+		<-workersCtx.Done()
+		queue.Stop()
+	}(r.eventQueue)
 
 	// Populate synchronously so all containers are registered before polling starts.
 	// This must complete before StartAll() fires any rotations.
 	r.populateInitialTargets(ctx)
-	go r.daemonEventLoop(ctx)
+	loopDoneCtx, loopDone := audit.Producing(ctx)
+	go func() {
+		defer loopDone()
+		r.daemonEventLoop(loopDoneCtx)
+	}()
 }
 
 func (r *ReloaderController) daemonEventLoop(ctx context.Context) {
@@ -315,7 +327,11 @@ func (r *ReloaderController) daemonEventLoop(ctx context.Context) {
 	maxReconnectDelay := 30 * time.Second
 
 	// Start periodic reconciliation (every 10 minutes)
-	go r.periodicReconciliation(ctx)
+	reconcileDoneCtx, reconcileDone := audit.Producing(ctx)
+	go func() {
+		defer reconcileDone()
+		r.periodicReconciliation(reconcileDoneCtx)
+	}()
 
 	for {
 		select {
@@ -540,6 +556,8 @@ func (r *ReloaderController) reconcileRuntimeState(ctx context.Context) {
 
 // handleContainerEventWithContext wraps handleContainerEvent for use with the bounded queue
 func (r *ReloaderController) handleContainerEventWithContext(ctx context.Context, msg events.Message) error {
+	ctx, producingDone := audit.Producing(ctx)
+	defer producingDone()
 	return r.handleContainerEvent(ctx, msg)
 }
 
@@ -981,6 +999,12 @@ func (q replicaSequencer) next(lockKey string, touch func()) replicaStep {
 // rotation state based on the real outcome instead of TriggerReload's early
 // return (REL-1 fix).
 func (r *ReloaderController) TriggerReload(ctx context.Context, secretName string, onComplete func(err error)) error {
+	ctx, producingDone := audit.Producing(ctx)
+	defer producingDone()
+	// A reload delivers secret values: it needs the open durable rotation of this secret.
+	if err := audit.RequireRotation(ctx, secretName); err != nil {
+		return err
+	}
 	matchedCount := 0
 	// PE-01: matchedCount alone cannot tell "rotated" from "skipped".
 	// dispatched counts targets for which a rotation was actually started
@@ -1036,6 +1060,24 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 				activeStrategy = decision.Strategy
 			} else {
 				activeStrategy = "restart"
+			}
+		}
+
+		// Signal, rolling and the restart of a standalone container have destination-bound delivery paths. The others
+		// create containers or environments that no authorization names yet.
+		if activeStrategy != "signal" && activeStrategy != "none" {
+			var denied error
+			if (activeStrategy == "restart" && target.ComposePath == "") || activeStrategy == "rolling" {
+				denied = replacementAuthorized(ctx, target, inspect)
+			} else {
+				denied = audit.RequireSecret(ctx, "", "")
+			}
+			if denied != nil {
+				r.Logger.Warn("Rotation not authorized for this strategy or container; nothing changed", zap.String("strategy", activeStrategy), zap.String("id", util.ShortID(target.ID)), zap.Error(denied))
+				recordAsyncErr(fmt.Errorf("%s rotation: %w", activeStrategy, denied))
+				dispatched++
+				releaseLock()
+				return true
 			}
 		}
 
@@ -1206,7 +1248,7 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 			// aborts the rotation BEFORE any candidate exists (previously the file
 			// secret was silently skipped and the candidate started without it).
 			var ferr error
-			rollingFileSecrets, ferr = r.resolveFileSpecs(target)
+			rollingFileSecrets, ferr = r.resolveFileSpecs(ctx, target)
 			if ferr != nil {
 				r.Logger.Error("Rolling rotation rejected before any change", zap.String("id", util.ShortID(target.ID)), zap.Error(ferr))
 				audit.Log(ctx, "rotate", "system", r.resolveSecretProvider(secretName), secretName, target.ID, "failed")
@@ -1319,7 +1361,10 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 			// goroutine's inputs self-contained, matching the existing convention.
 			step := sequencer.next(lockKey, touchLock(lockKey))
 			asyncWG.Add(1)
+			producerCtx, producerDone := audit.Producing(ctx)
 			go func(tc *TargetContainer, release func(), newEnvs map[string]string, fileSecrets []rotation.FileSecretSpec, managedEnvs map[string]bool, hTimeout time.Duration, secret, provider string) {
+				defer producerDone() // runs last
+				ctx := producerCtx   // the goroutine reports under its own registration
 				defer asyncWG.Done()
 				// Registered first so it runs last: the next sibling replica
 				// of this service starts only once this one has fully
@@ -1459,6 +1504,16 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 						return
 					}
 
+					// An authorized rotation makes one attempt. The fallback would replace the container a second time and
+					// stop an original that is still healthy, so it is not run; the original keeps serving.
+					if audit.RequireSecret(ctx, "", "") != nil { // nil only in dsotest builds
+						r.Logger.Error("Rolling rotation failed; no fallback restart, original container kept in service",
+							zap.String("id", util.ShortID(tc.ID)), zap.Error(err))
+						r.markDegraded(rollingServiceName, fmt.Sprintf("rotation failed, still serving previous secret: %v", err))
+						recordAsyncErr(fmt.Errorf("rolling rotation failed; original container kept running: %w", err))
+						return
+					}
+
 					r.Logger.Error("Rolling rotation failed, triggering fallback restart", zap.Error(err))
 					if r.Server != nil {
 						if as, ok := r.Server.(interface{ Emit(string) }); ok {
@@ -1504,7 +1559,7 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 			// N22: resolve every file secret the container needs BEFORE any change.
 			// A cache miss (or a missing inject.path) used to be skipped silently, so
 			// the replacement was started without its file secret.
-			restartFileSpecs, rferr := r.resolveFileSpecs(target)
+			restartFileSpecs, rferr := r.resolveFileSpecs(ctx, target)
 			if rferr != nil {
 				r.Logger.Error("Restart rotation rejected before any change", zap.String("id", util.ShortID(target.ID)), zap.Error(rferr))
 				audit.Log(ctx, "rotate", "system", r.resolveSecretProvider(secretName), secretName, target.ID, "failed")
@@ -1519,7 +1574,10 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 			// is concurrently deleted or replaced.
 			step := sequencer.next(lockKey, touchLock(lockKey))
 			asyncWG.Add(1)
+			producerCtx, producerDone := audit.Producing(ctx)
 			go func(target *TargetContainer, releaseLock func(), serviceName string) {
+				defer producerDone() // runs last
+				ctx := producerCtx   // the goroutine reports under its own registration
 				defer asyncWG.Done()
 				// Registered first so it runs last: the next sibling replica
 				// of this service starts only after this one finished (health
@@ -1529,6 +1587,8 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 				// once from an explicit call on a normal error/success path,
 				// and again from the panic-recovery defer below.
 				var finished bool
+				// set when a failed rotation restarted a gated original; run once the service is released
+				var restored func()
 				finish := func(err error) {
 					if finished {
 						return
@@ -1536,6 +1596,9 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 					finished = true
 					recordAsyncErr(err)
 					releaseLock()
+					if restored != nil {
+						restored()
+					}
 				}
 				// P2-2: converts an unexpected panic into an ordinary
 				// rotation failure instead of crashing the agent -- lock
@@ -1561,6 +1624,11 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 				}
 
 				originalName := strings.TrimPrefix(inspect.Name, "/")
+				restoredOriginal := func() {
+					if inspect.Config != nil && rotation.IsGated(inspect.Config) {
+						restored = func() { r.redeliverRestored(ctx, target.ID, originalName, inspect.Config.Labels) }
+					}
+				}
 				tempOldName := originalName + "_old_" + fmt.Sprintf("%d", time.Now().Unix())
 
 				// 2. Fetch latest environment variables from Cache.
@@ -1645,7 +1713,12 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 				// DESIGN (not zero downtime unless the DSO proxy owns the ports) and
 				// writes intents before the steps that rename, stop or remove a
 				// workload; a failed intent aborts before the action.
-				js := r.newJState(ctx, "restart")
+				js, iderr := r.newJState(ctx, "restart")
+				if iderr != nil {
+					r.Logger.Error("Restart rotation refused before any change", zap.Error(iderr))
+					finish(iderr)
+					return
+				}
 				if jerr := r.jIntent(ctx, js, rotation.JournalEvent{
 					Transition: rotation.TrIntentRenameOriginal, ServiceID: originalName, OriginalIDs: []string{target.ID},
 					Detail: "rename " + originalName + " -> " + tempOldName,
@@ -1764,6 +1837,13 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 				portsLabel := inspect.Config.Labels["dso.host_ports"]
 				useZeroDowntime := r.ProxyManager != nil && portsLabel != ""
 				stopTimeout := 10
+				// the replacement of an authorized destination may receive the rotated secret
+				if derr := audit.AddDestination(ctx, target.ID, created.ID); derr != nil {
+					r.discardReplacement(ctx, created.ID) // nothing started: the original keeps running
+					r.restoreOriginalName(ctx, target.ID, originalName)
+					finish(derr)
+					return
+				}
 
 				if !useZeroDowntime {
 					// Downtime begins here: journal the intent first. If it cannot be
@@ -1784,6 +1864,7 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 					r.restoreOriginalName(ctx, target.ID, originalName)
 					if !useZeroDowntime {
 						r.restartOriginal(ctx, target.ID, originalName)
+						restoredOriginal()
 					}
 					finish(jerr)
 					return
@@ -1792,7 +1873,9 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 
 				if err := r.cli.ContainerStart(ctx, created.ID, container.StartOptions{}); err != nil {
 					r.Logger.Error("Failed to start new container, rolling back with retries", zap.Error(err))
-					r.executeRollback(ctx, created.ID, target.ID, originalName, serviceName)
+					if r.executeRollback(ctx, created.ID, target.ID, originalName, serviceName) {
+						restoredOriginal()
+					}
 					finish(err)
 					return
 				}
@@ -1809,7 +1892,9 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 				// stopped and moved out of the way and the original restored (N21).
 				if derr := r.deliverGatedRestart(ctx, js, created.ID, restartFileSpecs); derr != nil {
 					r.stopReplacement(ctx, created.ID, stopTimeout)
-					r.executeRollback(ctx, created.ID, target.ID, originalName, serviceName)
+					if r.executeRollback(ctx, created.ID, target.ID, originalName, serviceName) {
+						restoredOriginal()
+					}
 					finish(derr)
 					return
 				}
@@ -1825,7 +1910,9 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 				if err := rotation.WaitHealthy(ctx, r.cli, created.ID, healthTimeout); err != nil {
 					r.Logger.Error("New container unhealthy, rolling back with retries", zap.Error(err))
 					r.stopReplacement(ctx, created.ID, stopTimeout)
-					r.executeRollback(ctx, created.ID, target.ID, originalName, serviceName)
+					if r.executeRollback(ctx, created.ID, target.ID, originalName, serviceName) {
+						restoredOriginal()
+					}
 					finish(err)
 					return
 				}
@@ -1835,7 +1922,9 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 				if perr := r.probeSpecs(ctx, created.ID, restartFileSpecs); perr != nil {
 					r.Logger.Error("Exec probe failed, rolling back with retries", zap.Error(perr))
 					r.stopReplacement(ctx, created.ID, stopTimeout)
-					r.executeRollback(ctx, created.ID, target.ID, originalName, serviceName)
+					if r.executeRollback(ctx, created.ID, target.ID, originalName, serviceName) {
+						restoredOriginal()
+					}
 					finish(perr)
 					return
 				}
@@ -2018,7 +2107,10 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 		r.Logger.Info("Triggering de-duplicated Docker Compose rotation", zap.String("path", path))
 
 		asyncWG.Add(1)
+		producerCtx, producerDone := audit.Producing(ctx)
 		go func(p string, t *TargetContainer, pi map[string]string, rl func()) {
+			defer producerDone() // runs last
+			_ = producerCtx      // registration only: this goroutine reports no event itself
 			defer asyncWG.Done()
 
 			// P2-2: releaseOnce mirrors the same idempotent-release pattern
@@ -2101,7 +2193,9 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 		zap.Int("dispatched", dispatched), zap.Int("deferred_busy", skippedBusy))
 
 	if onComplete != nil {
+		completeDone := audit.TrackProducer()
 		go func() {
+			defer completeDone()
 			// P2-2: onComplete is a caller-supplied callback; a panic inside
 			// it must not take down the agent process either. No lock/proxy
 			// state is held by this goroutine, so recovery here only needs
@@ -2463,7 +2557,10 @@ func (r *ReloaderController) executeSimpleRestart(ctx context.Context, container
 	// original is stopped before the replacement is started) and is not zero downtime.
 	// Intents are written before the transitions that can leave a workload renamed,
 	// stopped or removed; a failed intent write aborts before the action.
-	js := r.newJState(ctx, "restart")
+	js, err := r.newJState(ctx, "restart")
+	if err != nil {
+		return fmt.Errorf("executeSimpleRestart: %w", err)
+	}
 	if err := r.jIntent(ctx, js, rotation.JournalEvent{
 		Transition: rotation.TrIntentRenameOriginal, ServiceID: originalName, OriginalIDs: []string{containerID},
 		Detail: "rename " + originalName + " -> " + tempOldName,

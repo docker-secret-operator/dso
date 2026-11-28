@@ -13,7 +13,7 @@ import (
 func newSink(t *testing.T) (*DurableSink, string) {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "state", "audit.jsonl")
-	d, err := OpenDurable(p)
+	d, err := testOpen(p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func TestDurable_AppendVerifyAndReopenContinuesChain(t *testing.T) {
 		}
 	}
 	_ = d.Close()
-	d2, err := OpenDurable(p)
+	d2, err := testOpen(p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestDurable_TamperingDetected(t *testing.T) {
 		t.Fatalf("edit not detected: %v", err)
 	}
 	_ = d.Close() // a restart: the previous owner is gone and has released the lock
-	if _, err := OpenDurable(p); !errors.Is(err, ErrChain) {
+	if _, err := testOpen(p); !errors.Is(err, ErrChain) {
 		t.Fatalf("open must refuse a broken chain: %v", err)
 	}
 }
@@ -94,7 +94,7 @@ func TestDurable_TornTailDiscardedAndAppendContinues(t *testing.T) {
 	f, _ := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0o600)
 	_, _ = f.WriteString(`{"seq":2,"time":"x","ev`)
 	_ = f.Close()
-	d2, err := OpenDurable(p)
+	d2, err := testOpen(p)
 	if err != nil {
 		t.Fatalf("torn tail must be tolerated: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestDurable_RefusesWorldReadableFile(t *testing.T) {
 	if err := os.WriteFile(p, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenDurable(p); err == nil {
+	if _, err := testOpen(p); err == nil {
 		t.Fatal("expected refusal for mode 0644")
 	}
 }
@@ -188,16 +188,19 @@ func TestDurable_PartialWriteIsRolledBackAndChainStaysVerifiable(t *testing.T) {
 	}
 }
 
-func TestDurable_FsyncFailureIsNotAcknowledgedAndRolledBack(t *testing.T) {
+func TestDurable_FsyncFailureIsNotAcknowledgedRolledBackAndFences(t *testing.T) {
 	d, ff, p := faultSink(t)
 	_ = d.Append("one", "op", "", "", "", "success")
 	ff.failSync = true
 	if err := d.Append("two", "op", "", "", "", "success"); err == nil {
 		t.Fatal("expected fsync failure")
 	}
-	_ = d.Append("three", "op", "", "", "", "success")
+	ff.failSync = false
+	if err := d.Append("three", "op", "", "", "", "success"); err == nil {
+		t.Fatal("OD-N10: the writer must stay fenced after the first fsync failure")
+	}
 	recs, err := ReadVerified(p)
-	if err != nil || len(recs) != 2 || recs[1].Event != "three" {
+	if err != nil || len(recs) != 1 || recs[0].Event != "one" {
 		t.Fatalf("recs=%+v err=%v", recs, err)
 	}
 }
@@ -215,7 +218,7 @@ func TestDurable_UnrecoverableRollbackDisablesSinkInsteadOfCorrupting(t *testing
 	}
 	// The file still ends in a torn tail, which a restart (new owner, old one gone) discards.
 	_ = d.Close()
-	if _, err := OpenDurable(p); err != nil {
+	if _, err := testOpen(p); err != nil {
 		t.Fatalf("restart must recover from the torn tail: %v", err)
 	}
 }

@@ -83,6 +83,13 @@ func (s *AgentServer) GetEvents(req *api.AgentRequest, resp *api.AgentResponse) 
 // from StartDriverServer's HTTP path -- ServeHTTP has no peer-credential
 // concept of its own) attributes audit entries to that distinct caller instead.
 func (s *AgentServer) GetSecret(req *api.AgentRequest, resp *api.AgentResponse) error {
+	// DENIED (H2-D.3): the secret driver socket carries no authenticated caller identity, so no release can be
+	// authorized for it.
+	if audit.RequireSecret(context.Background(), "", "") != nil {
+		audit.Log(context.Background(), "secret_fetch", "docker-secret-driver", "", req.Secret, "", "failed")
+		resp.Error = errAuditModeRefused.Error()
+		return errAuditModeRefused
+	}
 	return s.getSecret(req, resp, "docker-secret-driver")
 }
 
@@ -93,6 +100,9 @@ func (s *AgentServer) GetSecret(req *api.AgentRequest, resp *api.AgentResponse) 
 func (s *AgentServer) TriggerReconciliation(req *api.ReconcileRequest, resp *api.ReconcileResponse) error {
 	if s.Trigger == nil {
 		return fmt.Errorf("trigger engine not available on this agent")
+	}
+	if audit.Admit(audit.AdmitSecretFetch) != nil || audit.Admit(audit.AdmitRotation) != nil {
+		return errAuditModeRefused
 	}
 
 	for _, sec := range s.Config.Secrets {
@@ -119,7 +129,14 @@ func (s *AgentServer) TriggerReconciliation(req *api.ReconcileRequest, resp *api
 			continue
 		}
 
-		data, err := provider.GetSecret(sec.Name)
+		var data map[string]string
+		err = audit.ReleaseSecret(context.Background(), "agent-reconcile", sec.Provider, sec.Name, func(context.Context) (string, error) {
+			var ferr error
+			if data, ferr = provider.GetSecret(sec.Name); ferr != nil {
+				return audit.SecretAcquisitionFailed, ferr
+			}
+			return audit.SecretAcquired, nil
+		})
 		if err != nil {
 			result.Error = fmt.Sprintf("fetch failed: %v", err)
 			s.Store.MarkProviderFailure(sec.Provider)
@@ -205,6 +222,11 @@ func (s *AgentServer) GetStatus(_ *api.StatusRequest, resp *api.StatusResponse) 
 // caller chooses the provider type and endpoint, which the root agent then
 // loads (see ipcMethodTiers).
 func (s *AgentServer) CheckProviderConnectivity(req *api.ProviderCheckRequest, resp *api.ProviderCheckResponse) error {
+	if audit.Admit(audit.AdmitProviderAdmin) != nil {
+		resp.Reachable = false
+		resp.Error = errAuditModeRefused.Error()
+		return errAuditModeRefused
+	}
 	pCfg := config.ProviderConfig{
 		Type:   req.Type,
 		Region: req.Region,
@@ -227,6 +249,9 @@ func (s *AgentServer) CheckProviderConnectivity(req *api.ProviderCheckRequest, r
 // errIPCPermissionDenied is returned (wrapped) for every request the agent
 // refuses on authorization grounds.
 var errIPCPermissionDenied = errors.New("permission denied")
+
+// errAuditModeRefused is the stable IPC and driver error of the operational-mode barrier.
+var errAuditModeRefused = errors.New("operation_unavailable")
 
 // resolveConfiguredProvider maps a GetSecret request onto a provider name
 // defined in the agent's own dso.yaml. PE-28: callers may only NAME a
@@ -276,6 +301,8 @@ func (s *AgentServer) secretConfigured(providerName, secretName string) bool {
 }
 
 func (s *AgentServer) getSecret(req *api.AgentRequest, resp *api.AgentResponse, auditUser string) error {
+	auditCtx, producingDone := audit.Producing(context.Background())
+	defer producingDone()
 	// PE-11 / PE-28: default-deny authorization BEFORE the cache is consulted
 	// or any provider is loaded. Authorization applies to the operation, not
 	// merely to the provider lookup that populates the cache: a value cached
@@ -285,13 +312,19 @@ func (s *AgentServer) getSecret(req *api.AgentRequest, resp *api.AgentResponse, 
 	// which built a provider of caller-chosen type from caller-supplied
 	// req.Config inside the root agent, is gone), and the secret must be one
 	// dso.yaml maps to that provider. req.Config is never used.
+	if aerr := audit.Admit(audit.AdmitSecretRelease); aerr != nil {
+		s.Logger.Warn("Secret request refused by the audit mode", zap.String("user", auditUser))
+		audit.Log(auditCtx, "secret_fetch", auditUser, req.Provider, req.Secret, "", "failed")
+		resp.Error = errAuditModeRefused.Error()
+		return errAuditModeRefused
+	}
 	pName, pCfg, err := s.resolveConfiguredProvider(req)
 	if err == nil && !s.secretConfigured(pName, req.Secret) {
 		err = fmt.Errorf("%w: secret %q is not configured for provider %q", errIPCPermissionDenied, req.Secret, pName)
 	}
 	if err != nil {
 		s.Logger.Warn("Denied secret request", zap.String("user", auditUser), zap.Error(err))
-		audit.Log(context.Background(), "secret_fetch", auditUser, req.Provider, req.Secret, "", "failed")
+		audit.Log(auditCtx, "secret_fetch", auditUser, req.Provider, req.Secret, "", "failed")
 		resp.Error = err.Error()
 		return err
 	}
@@ -305,14 +338,40 @@ func (s *AgentServer) getSecret(req *api.AgentRequest, resp *api.AgentResponse, 
 	// req.Provider empty still hits the poller-populated entry.
 	cacheKey := fmt.Sprintf("%s:%s", pName, req.Secret)
 
+	// One durable, single-use authorization covers this release, cache hit or provider fetch alike.
+	err = audit.ReleaseSecret(auditCtx, auditUser, pName, req.Secret, func(ctx context.Context) (string, error) {
+		data, err := s.acquireSecret(ctx, req, pName, pCfg, cacheKey, auditUser)
+		if err != nil {
+			return audit.SecretAcquisitionFailed, err
+		}
+		resp.Data = data
+		return audit.SecretAcquired, nil
+	})
+	if errors.Is(err, audit.ErrSecretNotAuthorized) {
+		s.Logger.Warn("Secret release was not authorized", zap.String("user", auditUser), zap.Error(err))
+		resp.Data = nil
+		resp.Error = errAuditModeRefused.Error()
+		return errAuditModeRefused
+	}
+	if err != nil {
+		resp.Error = err.Error()
+	}
+	return err
+}
+
+// acquireSecret reads the value from the cache or the provider. It works only inside the authorized release of
+// exactly this secret.
+func (s *AgentServer) acquireSecret(auditCtx context.Context, req *api.AgentRequest, pName string, pCfg config.ProviderConfig, cacheKey, auditUser string) (map[string]string, error) {
+	if err := audit.RequireSecret(auditCtx, pName, req.Secret); err != nil {
+		return nil, err
+	}
 	// fast path cache (only reachable after authorization above).
 	if data, found := s.Cache.Get(cacheKey); found {
 		s.Logger.Debug("Cache hit", zap.String("secret", req.Secret))
 		observability.SecretCacheHitsTotal.WithLabelValues(req.Secret).Inc()
 		observability.SecretRequestsTotal.WithLabelValues(req.Provider, "success").Inc()
-		audit.Log(context.Background(), "secret_fetch", auditUser, req.Provider, req.Secret, "", "success")
-		resp.Data = data
-		return nil
+		audit.Log(auditCtx, "secret_fetch", auditUser, req.Provider, req.Secret, "", "success")
+		return data, nil
 	}
 
 	observability.SecretCacheMissesTotal.Inc()
@@ -328,9 +387,8 @@ func (s *AgentServer) getSecret(req *api.AgentRequest, resp *api.AgentResponse, 
 	if err != nil {
 		observability.SecretRequestsTotal.WithLabelValues(req.Provider, "error").Inc()
 		observability.BackendFailuresTotal.WithLabelValues(req.Provider, "load_fail").Inc()
-		audit.Log(context.Background(), "secret_fetch", auditUser, req.Provider, req.Secret, "", "failed")
-		resp.Error = err.Error()
-		return err
+		audit.Log(auditCtx, "secret_fetch", auditUser, req.Provider, req.Secret, "", "failed")
+		return nil, err
 	}
 
 	type fetchResult struct {
@@ -359,26 +417,23 @@ func (s *AgentServer) getSecret(req *api.AgentRequest, resp *api.AgentResponse, 
 		timer.Observe(time.Since(start).Seconds())
 		observability.SecretRequestsTotal.WithLabelValues(req.Provider, "error").Inc()
 		observability.BackendFailuresTotal.WithLabelValues(req.Provider, "timeout").Inc()
-		audit.Log(context.Background(), "secret_fetch", auditUser, req.Provider, req.Secret, "", "failed")
-		resp.Error = "provider timed out after 30s"
-		return fmt.Errorf("provider timed out fetching secret %q", req.Secret)
+		audit.Log(auditCtx, "secret_fetch", auditUser, req.Provider, req.Secret, "", "failed")
+		return nil, fmt.Errorf("provider timed out fetching secret %q", req.Secret)
 	}
 
 	timer.Observe(time.Since(start).Seconds())
 	if err != nil {
 		observability.SecretRequestsTotal.WithLabelValues(req.Provider, "error").Inc()
 		observability.BackendFailuresTotal.WithLabelValues(req.Provider, "fetch_fail").Inc()
-		audit.Log(context.Background(), "secret_fetch", auditUser, req.Provider, req.Secret, "", "failed")
-		resp.Error = err.Error()
-		return err
+		audit.Log(auditCtx, "secret_fetch", auditUser, req.Provider, req.Secret, "", "failed")
+		return nil, err
 	}
 
 	observability.SecretRequestsTotal.WithLabelValues(req.Provider, "success").Inc()
-	audit.Log(context.Background(), "secret_fetch", auditUser, req.Provider, req.Secret, "", "success")
+	audit.Log(auditCtx, "secret_fetch", auditUser, req.Provider, req.Secret, "", "success")
 
 	s.Cache.Set(cacheKey, data)
-	resp.Data = data
-	return nil
+	return data, nil
 }
 
 // ipcTier is the privilege class of an authenticated IPC peer, and the
@@ -447,6 +502,8 @@ type agentConn struct {
 
 // authorize enforces ipcMethodTiers for one call.
 func (c *agentConn) authorize(method string) error {
+	auditCtx, producingDone := audit.Producing(context.Background())
+	defer producingDone()
 	required, ok := ipcMethodTiers[method]
 	if ok && required != tierNone && c.tier >= required {
 		return nil
@@ -456,11 +513,12 @@ func (c *agentConn) authorize(method string) error {
 		zap.String("user", c.auditUser),
 		zap.Stringer("peer_tier", c.tier),
 		zap.Stringer("required_tier", required))
-	audit.Log(context.Background(), "ipc_call", c.auditUser, "", method, "", "denied")
+	audit.Log(auditCtx, "ipc_call", c.auditUser, "", method, "", "denied")
 	return fmt.Errorf("%w: %s requires %s access", errIPCPermissionDenied, method, required)
 }
 
 func (c *agentConn) GetEvents(req *api.AgentRequest, resp *api.AgentResponse) error {
+	defer audit.TrackProducer()()
 	if err := c.authorize("GetEvents"); err != nil {
 		return err
 	}
@@ -468,6 +526,7 @@ func (c *agentConn) GetEvents(req *api.AgentRequest, resp *api.AgentResponse) er
 }
 
 func (c *agentConn) GetStatus(req *api.StatusRequest, resp *api.StatusResponse) error {
+	defer audit.TrackProducer()()
 	if err := c.authorize("GetStatus"); err != nil {
 		return err
 	}
@@ -475,6 +534,7 @@ func (c *agentConn) GetStatus(req *api.StatusRequest, resp *api.StatusResponse) 
 }
 
 func (c *agentConn) TriggerReconciliation(req *api.ReconcileRequest, resp *api.ReconcileResponse) error {
+	defer audit.TrackProducer()()
 	if err := c.authorize("TriggerReconciliation"); err != nil {
 		return err
 	}
@@ -482,6 +542,7 @@ func (c *agentConn) TriggerReconciliation(req *api.ReconcileRequest, resp *api.R
 }
 
 func (c *agentConn) GetSecret(req *api.AgentRequest, resp *api.AgentResponse) error {
+	defer audit.TrackProducer()()
 	if err := c.authorize("GetSecret"); err != nil {
 		resp.Error = err.Error()
 		return err
@@ -490,6 +551,7 @@ func (c *agentConn) GetSecret(req *api.AgentRequest, resp *api.AgentResponse) er
 }
 
 func (c *agentConn) CheckProviderConnectivity(req *api.ProviderCheckRequest, resp *api.ProviderCheckResponse) error {
+	defer audit.TrackProducer()()
 	if err := c.authorize("CheckProviderConnectivity"); err != nil {
 		return err
 	}
@@ -715,6 +777,7 @@ func StartSocketServer(ctx context.Context, socketPath string, cache *SecretCach
 
 // ServeHTTP handles Docker V2 Secret Driver requests (POST /SecretDriver.Get)
 func (s *AgentServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	defer audit.TrackProducer()()
 	if r.Method != http.MethodPost || r.URL.Path != "/SecretDriver.Get" {
 		http.NotFound(w, r)
 		return

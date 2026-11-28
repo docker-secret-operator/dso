@@ -292,6 +292,9 @@ func NewUpCmd() *cobra.Command {
 				sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 				defer stopSignals()
 
+				if err := requireLocalSecretUse(sigCtx); err != nil {
+					return err
+				}
 				v, err := vault.LoadDefault()
 				if err != nil {
 					return fmt.Errorf("loading native vault: %w", err)

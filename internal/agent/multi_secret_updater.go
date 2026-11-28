@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"github.com/docker-secret-operator/dso/internal/audit"
 	"time"
 
 	"go.uber.org/zap"
@@ -95,6 +96,9 @@ func (msu *MultiSecretUpdater) validateAllSecrets(updates []MultiSecretUpdate) e
 
 // applyAllUpdates applies all updates atomically
 func (msu *MultiSecretUpdater) applyAllUpdates(updates []MultiSecretUpdate) error {
+	if err := audit.RequireSecret(context.Background(), "", ""); err != nil {
+		return err
+	}
 	// Save old values for potential rollback
 	oldValues := make(map[string]map[string]string)
 
@@ -133,6 +137,9 @@ func (msu *MultiSecretUpdater) UpdateWithRollback(
 		return fmt.Errorf("validation failed: %w", err)
 	}
 
+	if err := audit.RequireSecret(ctx, "", ""); err != nil {
+		return err
+	}
 	// Save old values for rollback
 	oldValues := make(map[string]map[string]string)
 	for _, update := range updates {
@@ -211,6 +218,9 @@ func (msu *MultiSecretUpdater) WaitForConsistency(
 	secrets []string,
 	timeout time.Duration,
 ) error {
+	if err := audit.RequireSecret(ctx, "", ""); err != nil {
+		return err
+	}
 	deadline := time.Now().Add(timeout)
 
 	for {
@@ -250,6 +260,9 @@ func (msu *MultiSecretUpdater) ApplyTransaction(
 	// Atomicity is guaranteed by the caller holding the project rotation lock in
 	// trigger.go before calling ApplyTransaction. No additional lock needed here.
 
+	if err := audit.RequireSecret(ctx, "", ""); err != nil {
+		return err
+	}
 	// Get old values
 	oldValues := make(map[string]map[string]string)
 	for _, update := range updates {

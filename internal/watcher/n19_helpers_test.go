@@ -174,11 +174,15 @@ type memJ struct {
 	mu     sync.Mutex
 	events []rotation.JournalEvent
 	failOn string
+	onTry  func(transition string)
 }
 
 func (j *memJ) Record(_ context.Context, e rotation.JournalEvent) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if j.onTry != nil {
+		j.onTry(e.Transition)
+	}
 	if j.failOn != "" && e.Transition == j.failOn {
 		return errSimulated
 	}

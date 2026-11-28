@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/docker-secret-operator/dso/internal/audit"
 	"github.com/docker-secret-operator/dso/internal/faultinject"
 	"github.com/docker-secret-operator/dso/internal/notify"
 	"github.com/docker-secret-operator/dso/internal/providers"
@@ -614,6 +616,16 @@ func (t *TriggerEngine) notifyCacheWarm() {
 	}
 }
 
+// acquire runs one provider fetch by a trusted internal actor inside its own authorized acquisition.
+func (t *TriggerEngine) acquire(actor, provider, secret string, fetch func() error) error {
+	return audit.ReleaseSecret(t.ctx, actor, provider, secret, func(context.Context) (string, error) {
+		if err := fetch(); err != nil {
+			return audit.SecretAcquisitionFailed, err
+		}
+		return audit.SecretAcquired, nil
+	})
+}
+
 // triggerReload is Reloader.TriggerReload, or the test seam.
 func (t *TriggerEngine) triggerReload(ctx context.Context, secretName string, onComplete func(error)) error {
 	if t.reloadFn != nil {
@@ -649,14 +661,16 @@ func (t *TriggerEngine) ExecuteRotationDecision(providerName, secretName string,
 	}
 
 	// 3. Unified Rotation System (restart | signal | none) with crash recovery and distributed locking
+	producerCtx, producerDone := audit.Producing(t.ctx) // registered before the goroutine starts
 	go func() {
+		defer producerDone()
 		// Use the agent's long-lived context so rotation goroutines spawned inside
 		// TriggerReload are never cancelled prematurely. TriggerReload spawns goroutines
 		// and returns immediately; a short-lived derived context would be cancelled
 		// the instant TriggerReload returns, killing every in-flight Docker API call.
 		// Each rotation strategy (rolling/restart) already enforces its own health-check
 		// deadline internally, so no external timeout is needed here.
-		ctx := t.ctx
+		ctx := producerCtx
 
 		rotationMode := sec.Rotation.Strategy
 		if rotationMode == "" {
@@ -714,6 +728,7 @@ func (t *TriggerEngine) ExecuteRotationDecision(providerName, secretName string,
 
 // rotationOutcome carries what finishRotation needs about one dispatch.
 type rotationOutcome struct {
+	intent       *audit.RotationAuthorization // open durable authorization; finished by finishRotation
 	providerName string
 	secretName   string
 	cacheKey     string
@@ -748,6 +763,15 @@ func (t *TriggerEngine) retryHash(o rotationOutcome) {
 // and no success event is emitted. A reload that rotated nothing by
 // configuration is likewise never reported as a success.
 func (t *TriggerEngine) finishRotation(o rotationOutcome, asyncErr error) {
+	// The intent is closed with what happened, after the journal and ledger recorded it.
+	switch {
+	case errors.Is(asyncErr, watcher.ErrRotationDeferred), errors.Is(asyncErr, watcher.ErrNoTargetsRotated):
+		defer o.intent.Finish(audit.RotationNotExecuted)
+	case asyncErr != nil:
+		defer o.intent.Finish(audit.RotationFailed)
+	default:
+		defer o.intent.Finish(audit.RotationCommitted)
+	}
 	switch {
 	case errors.Is(asyncErr, watcher.ErrRotationDeferred):
 		msg := "Rotation not applied to every target (service busy); will retry on next poll"
@@ -847,9 +871,42 @@ func (t *TriggerEngine) startManagedOperation(ctx context.Context, op managedOp)
 	// containers rotating the same secret simultaneously.
 	originalContainerIDs := t.collectContainerIDsForSecret(op.secretName)
 
+	if err := audit.Admit(audit.AdmitRotation); err != nil {
+		// Nothing is journalled or changed; an automatic observation is forgotten so a later poll retries.
+		if op.origin == originAutomatic {
+			t.rollbackHash(op.cacheKey, op.newHash)
+		}
+		t.emitEvent(notify.RotationFailed, op.providerName, op.secretName, originalContainerIDs, 0, fmt.Errorf("rotation not started: %w", err))
+		return ctx, rotationOutcome{}, fmt.Errorf("%w: %w", errManagedNotStarted, err)
+	}
+
 	// One identity for this rotation: the state record created below and the
 	// transition journal written by the strategies are the same record.
-	rotationID := rotation.NewRotationID()
+	rotationID, err := rotation.NewRotationID()
+	if err != nil {
+		// No identity: nothing is journalled, planned or dispatched. The automatic observation is forgotten so
+		// that a later poll can start the (never started) operation.
+		if op.origin == originAutomatic {
+			t.rollbackHash(op.cacheKey, op.newHash)
+		}
+		t.emitEvent(notify.RotationFailed, op.providerName, op.secretName, originalContainerIDs, 0, fmt.Errorf("rotation not started: %w", err))
+		return ctx, rotationOutcome{}, fmt.Errorf("%w: %w", errManagedNotStarted, err)
+	}
+	// Durable intent BEFORE the journal and before any effect (H2-D.4).
+	actor := op.actor
+	if actor == "" {
+		actor = "agent-" + string(op.origin)
+	}
+	ctx, intent, err := audit.BeginRotation(ctx, audit.RotationSpec{ID: rotationID, Actor: actor, Provider: op.providerName,
+		Secret: op.secretName, CoDelivered: t.secretsOfContainers(splitContainerIDs(originalContainerIDs)),
+		Destinations: splitContainerIDs(originalContainerIDs)})
+	if err != nil {
+		if op.origin == originAutomatic {
+			t.rollbackHash(op.cacheKey, op.newHash)
+		}
+		t.emitEvent(notify.RotationFailed, op.providerName, op.secretName, originalContainerIDs, 0, fmt.Errorf("rotation not started: %w", err))
+		return ctx, rotationOutcome{}, fmt.Errorf("%w: %w", errManagedNotStarted, err)
+	}
 	ctx = rotation.WithRotationID(ctx, rotationID)
 
 	// Record rotation start for crash recovery, with the target version
@@ -867,6 +924,7 @@ func (t *TriggerEngine) startManagedOperation(ctx context.Context, op managedOp)
 					t.rollbackHash(op.cacheKey, op.newHash)
 				}
 				_ = t.StateTracker.DeleteStateID(rotationID)
+				intent.Finish(audit.RotationNotExecuted)
 				t.emitEvent(notify.RotationFailed, op.providerName, op.secretName, originalContainerIDs, 0, fmt.Errorf("rotation not started: the journal could not record it: %w", err))
 				return ctx, rotationOutcome{}, fmt.Errorf("%w: %w", errManagedNotStarted, err)
 			}
@@ -891,6 +949,7 @@ func (t *TriggerEngine) startManagedOperation(ctx context.Context, op managedOp)
 		containerIDs:  originalContainerIDs,
 		start:         time.Now(),
 		rotationID:    rotationID,
+		intent:        intent,
 		plan:          op.plan,
 		origin:        op.origin,
 		deliveredHash: op.deliveredHash,
@@ -920,6 +979,7 @@ func (t *TriggerEngine) dispatchManagedOperation(ctx context.Context, o rotation
 			_ = t.StateTracker.MarkRollbackID(o.rotationID)
 		}
 		t.ledgerTerminal(o.plan, o.rotationID)
+		o.intent.Finish(audit.RotationFailed)
 		t.emitEvent(notify.RotationFailed, o.providerName, o.secretName, o.containerIDs, time.Since(o.start), err)
 		return err
 	}
@@ -996,12 +1056,20 @@ func (t *TriggerEngine) RotateSecretManually(ctx context.Context, secretName, ac
 		// Snapshot of the value this rotation delivers, under the same per-key
 		// mutex as the observation that wrote it.
 		mu := t.keyMutex(cacheKey)
-		mu.Lock()
-		if cached, ok := t.Cache.Get(cacheKey); ok {
+		// Reading the cached value is an acquisition: it is authorized and recorded for the requesting actor.
+		if err := audit.ReleaseSecret(ctx, actor, pName, secretName, func(context.Context) (string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			cached, ok := t.Cache.Get(cacheKey)
+			if !ok {
+				return audit.SecretAcquisitionFailed, nil // nothing cached: the strategies report it
+			}
 			op.deliveredHash = ComputeHash(cached)
 			op.plan = t.ledgerManualPlan(pName, secretName, cached, *sec)
+			return audit.SecretAcquired, nil
+		}); err != nil {
+			return err
 		}
-		mu.Unlock()
 	}
 
 	// Same per-secret dispatch lock as an automatic dispatch (held while the
@@ -1052,7 +1120,9 @@ func (t *TriggerEngine) settleManualHash(o rotationOutcome) {
 func (t *TriggerEngine) StartPolling(providerName string, pCfg config.ProviderConfig, sec config.SecretMapping, baseInterval time.Duration) error {
 	t.Logger.Info("Initializing secret polling", zap.String("secret", sec.Name), zap.String("provider", providerName), zap.Duration("interval", baseInterval))
 
+	_, producerDone := audit.Producing(t.ctx)
 	go func() {
+		defer producerDone()
 		cacheKey := fmt.Sprintf("%s:%s", providerName, sec.Name)
 
 		if _, exists := t.rotations.LoadOrStore(cacheKey, true); exists {
@@ -1084,6 +1154,12 @@ func (t *TriggerEngine) StartPolling(providerName string, pCfg config.ProviderCo
 			case <-timer.C:
 			}
 
+			if audit.Admit(audit.AdmitSecretFetch) != nil {
+				t.Logger.Warn("Polling paused by the audit mode", zap.String("secret", sec.Name))
+				timer.Reset(baseBackoff)
+				continue
+			}
+
 			prov, err := t.Store.GetProvider(providerName, pCfg)
 			if err != nil {
 				t.Logger.Error("Provider unavailable, retrying", zap.String("provider", providerName), zap.Error(err))
@@ -1094,10 +1170,18 @@ func (t *TriggerEngine) StartPolling(providerName string, pCfg config.ProviderCo
 			// Use context-aware GetSecret when the provider supports it so that
 			// agent shutdown cancels in-flight AWS calls immediately.
 			var data map[string]string
-			if provCtx, ok := prov.(api.SecretProviderWithContext); ok {
-				data, err = provCtx.GetSecretWithContext(t.ctx, sec.Name)
-			} else {
-				data, err = prov.GetSecret(sec.Name)
+			err = t.acquire("agent-poller", providerName, sec.Name, func() (ferr error) {
+				if provCtx, ok := prov.(api.SecretProviderWithContext); ok {
+					data, ferr = provCtx.GetSecretWithContext(t.ctx, sec.Name)
+				} else {
+					data, ferr = prov.GetSecret(sec.Name)
+				}
+				return ferr
+			})
+			if errors.Is(err, audit.ErrSecretNotAuthorized) {
+				t.Logger.Warn("Polling paused: secret acquisition is not authorized", zap.String("secret", sec.Name))
+				timer.Reset(baseBackoff)
+				continue
 			}
 
 			if err != nil {
@@ -1158,6 +1242,10 @@ func (t *TriggerEngine) HandleWebhook(providerName string, pCfg config.ProviderC
 		t.events.Delete(idempKey)
 	})
 
+	if err := audit.Admit(audit.AdmitSecretFetch); err != nil {
+		t.events.Delete(idempKey) // the delivery was not processed: a retry must not be swallowed
+		return err
+	}
 	prov, err := t.Store.GetProvider(providerName, pCfg)
 	if err != nil {
 		return err
@@ -1168,17 +1256,44 @@ func (t *TriggerEngine) HandleWebhook(providerName string, pCfg config.ProviderC
 	// in-flight webhook fetches are cancelled when the agent shuts down, instead
 	// of blocking clean shutdown for up to the provider's own timeout.
 	var val map[string]string
-	if provCtx, ok := prov.(api.SecretProviderWithContext); ok {
-		val, err = provCtx.GetSecretWithContext(t.ctx, sec.Name)
-	} else {
-		val, err = prov.GetSecret(sec.Name)
-	}
+	err = t.acquire("agent-webhook", providerName, sec.Name, func() (ferr error) {
+		if provCtx, ok := prov.(api.SecretProviderWithContext); ok {
+			val, ferr = provCtx.GetSecretWithContext(t.ctx, sec.Name)
+		} else {
+			val, ferr = prov.GetSecret(sec.Name)
+		}
+		return ferr
+	})
 	if err != nil {
+		if errors.Is(err, audit.ErrSecretNotAuthorized) {
+			t.events.Delete(idempKey) // not processed: a retry must not be swallowed
+		}
 		return err
 	}
 
 	t.ExecuteRotation(providerName, sec.Name, val, sec)
 	return nil
+}
+
+// secretsOfContainers lists the secrets the named managed containers use. A rotation delivers all of them again, so
+// its authorization names all of them.
+func (t *TriggerEngine) secretsOfContainers(ids []string) []string {
+	if t.Reloader == nil {
+		return nil
+	}
+	var names []string
+	t.Reloader.Targets.Range(func(_, v interface{}) bool {
+		tc := v.(*watcher.TargetContainer)
+		if slices.Contains(ids, tc.ID) {
+			for _, s := range tc.Secrets {
+				if s = strings.TrimSpace(s); s != "" {
+					names = append(names, s)
+				}
+			}
+		}
+		return true
+	})
+	return names
 }
 
 // collectContainerIDsForSecret returns the IDs of all containers currently

@@ -192,6 +192,10 @@ it unset.
 Open `http://<api-addr>/` in a browser and log in with the configured
 operator credential.
 
+> **Development note (unreleased):** WebUI login requires a durably recorded authorization. It answers `503`
+> `{"error":"authentication_unavailable"}` for every password while the agent's audit writer cannot provide one,
+> including on any audit ledger without schema v2, whose production activation is not yet authorized.
+
 ## Pages
 
 | Page | What it shows | Write action |
@@ -348,3 +352,10 @@ on every push/PR and fails the build if the regenerated
 hand-edited build cannot merge unnoticed. `scripts/build-release.sh` runs
 the same script before packaging a release, so a release build never
 trusts whatever happens to be checked in.
+
+**Development builds with audit enforcement:** signal rotation and some standalone-container restart rotations are restored; rolling and Compose rotation,
+manual file and environment injection and the CLI-local vault commands are denied. Secret retrieval and rotation need an
+audit ledger that production builds cannot yet activate. Do not deploy these builds.
+
+Audit-enforced builds currently restore signal, standalone restart (including gated originals), rolling rotation
+and gated re-delivery; multi-secret containers are supported. Compose-based rotation is still refused.

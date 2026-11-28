@@ -28,7 +28,7 @@ jobs:
 
       - name: Run tests with coverage
         run: |
-          go test -race -covermode=atomic -coverprofile=coverage.out ./...
+          go test -tags dsotest -race -covermode=atomic -coverprofile=coverage.out ./...
           echo "✅ Tests with coverage completed"
 
       - name: Generate coverage report

@@ -130,6 +130,12 @@ type Manager struct {
 
 	mu       sync.Mutex
 	sessions map[string]*Session
+	// pending sessions are authenticated but NOT published: nothing that looks up sessions reads this table.
+	pending         map[string]*pendingSession
+	slots           int // logins in progress, bounded by MaxPendingLogins
+	pendingLifetime time.Duration
+	verifying       chan struct{}          // one token per password verification in progress
+	token           func() (string, error) // newToken; overridable for tests
 
 	// limiter tracks failed login attempts per client IP for
 	// LoginFromRequest (see loginlimiter.go). Lazily initialized.
@@ -153,7 +159,12 @@ func NewManager(username, passwordHash string, idleTimeout time.Duration) *Manag
 		maxLifetime:  DefaultMaxLifetime,
 		Secure:       true,
 		sessions:     make(map[string]*Session),
-		now:          time.Now,
+		pending:      make(map[string]*pendingSession),
+		verifying:    make(chan struct{}, MaxConcurrentVerifications),
+
+		pendingLifetime: DefaultPendingLifetime,
+		token:           newToken,
+		now:             time.Now,
 	}
 }
 
@@ -182,47 +193,18 @@ func HashPassword(plaintext string) (string, error) {
 	return string(b), nil
 }
 
-// Login verifies the submitted credential against the single configured
-// operator identity and, on success, creates a new session and returns it.
-func (m *Manager) Login(username, password string) (*Session, error) {
-	return m.login(username, password, ClientInfo{})
-}
-
-func (m *Manager) login(username, password string, ci ClientInfo) (*Session, error) {
+// verify checks the single operator credential. It creates nothing.
+func (m *Manager) verify(username, password string) error {
 	if username == "" || password == "" || m.username == "" || m.passwordHash == "" {
-		return nil, ErrInvalidCredentials
+		return ErrInvalidCredentials
 	}
-	// Constant-time-ish: always run bcrypt compare regardless of username
-	// match, to avoid trivially timing out valid usernames.
 	userOK := username == m.username
+	// compare even for a wrong username, so that both take the same path
 	pwErr := compareHash([]byte(m.passwordHash), []byte(password))
 	if !userOK || pwErr != nil {
-		return nil, ErrInvalidCredentials
+		return ErrInvalidCredentials
 	}
-
-	token, err := newToken()
-	if err != nil {
-		return nil, err
-	}
-
-	now := m.now()
-	sess := &Session{
-		Token:      token,
-		Username:   username,
-		CreatedAt:  now,
-		LastSeenAt: now,
-		UserAgent:  sanitizeUserAgent(ci.UserAgent),
-		ClientIP:   validIP(ci.IP),
-	}
-
-	m.mu.Lock()
-	m.sessions[token] = sess
-	if len(m.sessions) > MaxConcurrentSessions {
-		m.evictOldestLocked(token)
-	}
-	m.mu.Unlock()
-
-	return sess, nil
+	return nil
 }
 
 // evictOldestLocked removes the oldest session (by CreatedAt) other than

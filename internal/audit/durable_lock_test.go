@@ -68,7 +68,7 @@ func TestAuditHelperProcess(t *testing.T) {
 	}
 	dir := os.Getenv("AUDIT_DIR")
 	guardPrivate(t, dir)
-	d, err := OpenDurable(filepath.Join(dir, "audit.jsonl"))
+	d, err := testOpen(filepath.Join(dir, "audit.jsonl"))
 	if err != nil {
 		if errors.Is(err, ErrAuditLocked) {
 			fmt.Println("LOCKED")
@@ -164,7 +164,7 @@ func TestOwnership_SecondProcessIsRefusedWithErrAuditLocked(t *testing.T) {
 	}
 	waitAcks(t, h, 3)
 	start := time.Now()
-	_, err := OpenDurable(filepath.Join(dir, "audit.jsonl"))
+	_, err := testOpen(filepath.Join(dir, "audit.jsonl"))
 	if !errors.Is(err, ErrAuditLocked) {
 		t.Fatalf("second opener got %v, want ErrAuditLocked", err)
 	}
@@ -181,15 +181,15 @@ func TestOwnership_SecondProcessIsRefusedWithErrAuditLocked(t *testing.T) {
 func TestOwnership_SecondOpenInTheSameProcessIsAlsoRefused(t *testing.T) {
 	dir := ownedDir(t)
 	p := filepath.Join(dir, "audit.jsonl")
-	d, err := OpenDurable(p)
+	d, err := testOpen(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenDurable(p); !errors.Is(err, ErrAuditLocked) {
+	if _, err := testOpen(p); !errors.Is(err, ErrAuditLocked) {
 		t.Fatalf("got %v", err)
 	}
 	_ = d.Close()
-	d2, err := OpenDurable(p) // released by Close
+	d2, err := testOpen(p) // released by Close
 	if err != nil {
 		t.Fatalf("reopen after Close: %v", err)
 	}
@@ -211,7 +211,7 @@ func TestOwnership_CompetingOpenersNeverDisturbTheOwnerMidAppend(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for i := 0; i < 40; i++ {
-				if _, err := OpenDurable(p); !errors.Is(err, ErrAuditLocked) {
+				if _, err := testOpen(p); !errors.Is(err, ErrAuditLocked) {
 					t.Errorf("competitor got %v", err)
 					return
 				}
@@ -244,7 +244,7 @@ func TestOwnership_KilledOwnerReleasesTheLockAndTheNextOwnerContinuesTheSequence
 		recs := verifyContinuous(t, p, total)
 		total = len(recs) // an in-flight record may have landed after the last ack we saw
 	}
-	d, err := OpenDurable(p) // in-process owner after three crashes
+	d, err := testOpen(p) // in-process owner after three crashes
 	if err != nil {
 		t.Fatalf("lock not released after crash: %v", err)
 	}
@@ -261,7 +261,7 @@ func TestOwnership_KilledOwnerReleasesTheLockAndTheNextOwnerContinuesTheSequence
 func TestOwnership_CrashMidWriteLeavesATornTailThatOnlyTheNextOwnerTruncates(t *testing.T) {
 	dir := ownedDir(t)
 	p := filepath.Join(dir, "audit.jsonl")
-	d, _ := OpenDurable(p)
+	d, _ := testOpen(p)
 	for i := 0; i < 3; i++ {
 		_ = d.Append("auth_login", "u", "", "", "", "success")
 	}
@@ -276,7 +276,7 @@ func TestOwnership_CrashMidWriteLeavesATornTailThatOnlyTheNextOwnerTruncates(t *
 	if after, _ := os.ReadFile(p); string(after) != string(before) {
 		t.Fatal("a reader modified the ledger")
 	}
-	d2, err := OpenDurable(p)
+	d2, err := testOpen(p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +306,7 @@ func (f *failingFile) Write(b []byte) (int, error) {
 func TestRollback_RemovesOnlyUnacknowledgedBytesAndLaterAppendsVerify(t *testing.T) {
 	dir := ownedDir(t)
 	p := filepath.Join(dir, "audit.jsonl")
-	d, _ := OpenDurable(p)
+	d, _ := testOpen(p)
 	_ = d.Append("auth_login", "one", "", "", "", "success")
 	ff := &failingFile{File: d.f.(*os.File), failWrite: syscall.ENOSPC} // disk full
 	d.f = ff
@@ -327,7 +327,7 @@ func TestRollback_RemovesOnlyUnacknowledgedBytesAndLaterAppendsVerify(t *testing
 func TestRollback_RefusedWhenTheDescriptorIsNotTheOwnedLedgerAndTheSinkStaysBroken(t *testing.T) {
 	dir := ownedDir(t)
 	p := filepath.Join(dir, "audit.jsonl")
-	d, _ := OpenDurable(p)
+	d, _ := testOpen(p)
 	_ = d.Append("auth_login", "one", "", "", "", "success")
 	d.id = fileID{dev: d.id.dev, ino: d.id.ino + 1} // the descriptor no longer matches the owned file
 	d.f = &failingFile{File: d.f.(*os.File), failWrite: syscall.EIO}
@@ -347,7 +347,7 @@ func TestRollback_RefusedWhenTheDescriptorIsNotTheOwnedLedgerAndTheSinkStaysBrok
 
 func TestRollback_RefusedWithoutTheLock(t *testing.T) {
 	dir := ownedDir(t)
-	d, _ := OpenDurable(filepath.Join(dir, "audit.jsonl"))
+	d, _ := testOpen(filepath.Join(dir, "audit.jsonl"))
 	d.f = &failingFile{File: d.f.(*os.File), failWrite: syscall.EIO}
 	releaseOwnership(d.lock)
 	d.lock = nil
@@ -366,7 +366,7 @@ func TestSafeOpen_RefusesSymlinksWrongTypesAndLoosePermissions(t *testing.T) {
 		target := filepath.Join(t.TempDir(), "elsewhere")
 		_ = os.WriteFile(target, nil, 0o600)
 		_ = os.Symlink(target, filepath.Join(d, lockFileName))
-		if _, err := OpenDurable(p); !errors.Is(err, ErrAuditUnsafePath) {
+		if err := InitializeLedger(p); !errors.Is(err, ErrAuditUnsafePath) {
 			t.Fatalf("%v", err)
 		}
 	})
@@ -375,11 +375,11 @@ func TestSafeOpen_RefusesSymlinksWrongTypesAndLoosePermissions(t *testing.T) {
 		target := filepath.Join(t.TempDir(), "elsewhere.jsonl")
 		_ = os.WriteFile(target, nil, 0o600)
 		_ = os.Symlink(target, p)
-		if _, err := OpenDurable(p); !errors.Is(err, ErrAuditUnsafePath) {
+		if err := InitializeLedger(p); !errors.Is(err, ErrAuditUnsafePath) {
 			t.Fatalf("%v", err)
 		}
 		if fi, _ := os.Lstat(filepath.Join(d, lockFileName)); fi != nil {
-			if _, err := OpenDurable(filepath.Join(d, "other.jsonl")); err != nil {
+			if _, err := testOpen(filepath.Join(d, "other.jsonl")); err != nil {
 				t.Fatalf("the failed open must have released the lock: %v", err)
 			}
 		}
@@ -388,28 +388,28 @@ func TestSafeOpen_RefusesSymlinksWrongTypesAndLoosePermissions(t *testing.T) {
 		real := ownedDir(t)
 		link := filepath.Join(t.TempDir(), "link")
 		_ = os.Symlink(real, link)
-		if _, err := OpenDurable(filepath.Join(link, "audit.jsonl")); !errors.Is(err, ErrAuditUnsafePath) {
+		if _, err := testOpen(filepath.Join(link, "audit.jsonl")); !errors.Is(err, ErrAuditUnsafePath) {
 			t.Fatalf("%v", err)
 		}
 	})
 	t.Run("state directory is group-writable", func(t *testing.T) {
 		d, p := mk(t)
 		_ = os.Chmod(d, 0o770)
-		if _, err := OpenDurable(p); !errors.Is(err, ErrAuditUnsafePath) {
+		if _, err := testOpen(p); !errors.Is(err, ErrAuditUnsafePath) {
 			t.Fatalf("%v", err)
 		}
 	})
 	t.Run("lock file mode 0644", func(t *testing.T) {
 		d, p := mk(t)
 		_ = os.WriteFile(filepath.Join(d, lockFileName), nil, 0o644)
-		if _, err := OpenDurable(p); err == nil {
+		if err := InitializeLedger(p); err == nil {
 			t.Fatal("a world-readable lock file must be refused")
 		}
 	})
 	t.Run("ledger mode 0644", func(t *testing.T) {
 		_, p := mk(t)
 		_ = os.WriteFile(p, nil, 0o644)
-		if _, err := OpenDurable(p); err == nil || !strings.Contains(err.Error(), "group or other") {
+		if err := InitializeLedger(p); err == nil || !strings.Contains(err.Error(), "group or other") {
 			t.Fatalf("%v", err)
 		}
 	})
@@ -417,14 +417,14 @@ func TestSafeOpen_RefusesSymlinksWrongTypesAndLoosePermissions(t *testing.T) {
 		d, p := mk(t)
 		_ = os.WriteFile(p, nil, 0o600)
 		_ = os.Link(p, filepath.Join(d, "alias"))
-		if _, err := OpenDurable(p); !errors.Is(err, ErrAuditUnsafePath) {
+		if err := InitializeLedger(p); !errors.Is(err, ErrAuditUnsafePath) {
 			t.Fatalf("%v", err)
 		}
 	})
 	t.Run("ledger path is a directory", func(t *testing.T) {
 		_, p := mk(t)
 		_ = os.Mkdir(p, 0o700)
-		if _, err := OpenDurable(p); err == nil {
+		if _, err := testOpen(p); err == nil {
 			t.Fatal("a directory must not be opened as a ledger")
 		}
 	})
@@ -451,10 +451,10 @@ func TestSafeOpen_DetectsAFileReplacedBetweenOpenAndCheck(t *testing.T) {
 func TestOwnership_OpenFailureLeavesNothingMutatedBeforeTheLock(t *testing.T) {
 	dir := ownedDir(t)
 	p := filepath.Join(dir, "audit.jsonl")
-	d, _ := OpenDurable(p)
+	d, _ := testOpen(p)
 	_ = d.Append("auth_login", "u", "", "", "", "success")
 	before, _ := os.ReadFile(p)
-	if _, err := OpenDurable(p); !errors.Is(err, ErrAuditLocked) {
+	if _, err := testOpen(p); !errors.Is(err, ErrAuditLocked) {
 		t.Fatal(err)
 	}
 	after, _ := os.ReadFile(p)
@@ -527,7 +527,7 @@ func TestReaders_ConcurrentWithAnotherProcessAppending_NeverErrorOrAcceptAPartia
 func TestReaders_TransientPartialTailIsToleratedButCorruptionOfAnAcknowledgedRecordIsNot(t *testing.T) {
 	dir := ownedDir(t)
 	p := filepath.Join(dir, "audit.jsonl")
-	d, _ := OpenDurable(p)
+	d, _ := testOpen(p)
 	for i := 0; i < 4; i++ {
 		_ = d.Append("auth_login", "u", "", "", "", "success")
 	}
@@ -556,26 +556,33 @@ func TestReaders_TransientPartialTailIsToleratedButCorruptionOfAnAcknowledgedRec
 
 func TestActivityReader_SameSizeReplacementWithAnotherValidChainIsServedAsTheNewChainNeverAsTheOld(t *testing.T) {
 	dir := ownedDir(t)
-	p := filepath.Join(dir, "audit.jsonl")
-	d, _ := OpenDurable(p)
-	for i := 0; i < 6; i++ {
-		_ = d.Append("auth_login", "aaaa", "", "", "", "success")
+	// fixed timestamps make both ledgers the same size by construction: no timing assumption, no skip
+	write := func(d, actor string) string {
+		p := filepath.Join(d, "audit.jsonl")
+		var out []byte
+		var st chainState
+		for i := 1; i <= 6; i++ {
+			rec := Record{Seq: uint64(i), Time: "2026-11-26T00:00:00Z", Event: "auth_login", User: actor, Status: "success", Prev: hexLower(st.prev)}
+			h := recordHash(st.prev, rec)
+			rec.Hash = hexLower(h)
+			line, err := encodeLine(rec)
+			must(t, err)
+			out = append(out, line...)
+			st = chainState{seq: rec.Seq, prev: h, ver: schemaV1}
+		}
+		must(t, os.WriteFile(p, out, 0o600))
+		return p
 	}
-	_ = d.Close()
+	p := write(dir, "aaaa")
 	ar := NewActivityReader(p, authNames, 0)
 	if pg, err := ar.Page(10, 0); err != nil || pg.Events[0].Actor != "aaaa" {
 		t.Fatal(err)
 	}
-	q := filepath.Join(dir, "other.jsonl")
-	d2, _ := OpenDurable(q)
-	for i := 0; i < 6; i++ {
-		_ = d2.Append("auth_login", "bbbb", "", "", "", "success") // same length, different content, valid chain
-	}
-	_ = d2.Close()
+	q := write(ownedDir(t), "bbbb") // same length, different content, valid chain
 	a, _ := os.Stat(p)
 	b, _ := os.Stat(q)
 	if a.Size() != b.Size() {
-		t.Skipf("timestamps made the sizes differ (%d vs %d)", a.Size(), b.Size())
+		t.Fatalf("fixture sizes differ (%d vs %d)", a.Size(), b.Size())
 	}
 	_ = os.Rename(q, p)
 	pg, err := ar.Page(10, 0)
@@ -587,7 +594,7 @@ func TestActivityReader_SameSizeReplacementWithAnotherValidChainIsServedAsTheNew
 func TestActivityReader_BadlyChainedAppendIsRejected(t *testing.T) {
 	dir := ownedDir(t)
 	p := filepath.Join(dir, "audit.jsonl")
-	d, _ := OpenDurable(p)
+	d, _ := testOpen(p)
 	for i := 0; i < 3; i++ {
 		_ = d.Append("auth_login", "u", "", "", "", "success")
 	}
@@ -607,7 +614,7 @@ func TestActivityReader_BadlyChainedAppendIsRejected(t *testing.T) {
 func TestActivityReader_TruncationWhileReadersRunNeverYieldsAnUnverifiedResult(t *testing.T) {
 	dir := ownedDir(t)
 	p := filepath.Join(dir, "audit.jsonl")
-	d, _ := OpenDurable(p)
+	d, _ := testOpen(p)
 	for i := 0; i < 400; i++ {
 		_ = d.Append("auth_login", "u", "", "", "", "success")
 	}
@@ -658,7 +665,7 @@ func TestActivityReader_TruncationWhileReadersRunNeverYieldsAnUnverifiedResult(t
 func TestActivityReader_PaginationNeverDuplicatesOrSkipsWhileAnotherProcessAppends(t *testing.T) {
 	dir := ownedDir(t)
 	p := filepath.Join(dir, "audit.jsonl")
-	d, _ := OpenDurable(p)
+	d, _ := testOpen(p)
 	for i := 0; i < 60; i++ {
 		_ = d.Append("auth_login", "u", "", "", "", "success")
 	}

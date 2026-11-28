@@ -43,7 +43,7 @@ func TestReservation_ConcurrentWrongAttemptsCannotExceedBudget(t *testing.T) {
 			defer wg.Done()
 			ready.Done()
 			<-start
-			if _, err := m.LoginFromRequest(loginRequest("203.0.113.200:1"), "operator", "wrong-guess"); err == ErrTooManyLoginAttempts {
+			if _, err := m.testLogin(loginRequest("203.0.113.200:1"), "operator", "wrong-guess"); err == ErrTooManyLoginAttempts {
 				atomic.AddInt32(&throttled, 1)
 			}
 		}()
@@ -89,15 +89,15 @@ func TestReservation_SuccessResetsFailuresAndRefundsGlobalToken(t *testing.T) {
 
 	// Use all but one global token on failures from distinct clients...
 	for i := 1; i < globalLoginBurst; i++ {
-		if _, err := m.LoginFromRequest(loginRequest(req(i)), "operator", "wrong"); err != ErrInvalidCredentials {
+		if _, err := m.testLogin(loginRequest(req(i)), "operator", "wrong"); err != ErrInvalidCredentials {
 			t.Fatalf("%d: %v", i, err)
 		}
 	}
 	// ...then a successful login takes the last token and must give it back.
-	if _, err := m.LoginFromRequest(loginRequest(req(100)), "operator", goodPass); err != nil {
+	if _, err := m.testLogin(loginRequest(req(100)), "operator", goodPass); err != nil {
 		t.Fatalf("login: %v", err)
 	}
-	if _, err := m.LoginFromRequest(loginRequest(req(101)), "operator", goodPass); err != nil {
+	if _, err := m.testLogin(loginRequest(req(101)), "operator", goodPass); err != nil {
 		t.Fatalf("the successful login did not refund its global token: %v", err)
 	}
 }
@@ -126,12 +126,12 @@ func TestReservation_PanicDuringVerificationDoesNotLeakAReservation(t *testing.T
 	for i := 0; i < 3*maxLoginFailures; i++ {
 		func() {
 			defer func() { _ = recover() }()
-			_, _ = m.LoginFromRequest(loginRequest("203.0.113.210:1"), "operator", "x")
+			_, _ = m.testLogin(loginRequest("203.0.113.210:1"), "operator", "x")
 		}()
 	}
 	compareHash = orig
 	// The key must be neither blocked nor charged by the panics.
-	if _, err := m.LoginFromRequest(loginRequest("203.0.113.210:1"), "operator", goodPass); err != nil {
+	if _, err := m.testLogin(loginRequest("203.0.113.210:1"), "operator", goodPass); err != nil {
 		t.Fatalf("panics left the key throttled: %v", err)
 	}
 }
@@ -141,13 +141,13 @@ func TestReservation_WindowExpiryAppliesToCountedFailures(t *testing.T) {
 	frozen := m.now()
 	m.now = func() time.Time { return frozen }
 	for i := 0; i < maxLoginFailures; i++ {
-		_, _ = m.LoginFromRequest(loginRequest("203.0.113.220:1"), "operator", "wrong")
+		_, _ = m.testLogin(loginRequest("203.0.113.220:1"), "operator", "wrong")
 	}
-	if _, err := m.LoginFromRequest(loginRequest("203.0.113.220:1"), "operator", goodPass); err != ErrTooManyLoginAttempts {
+	if _, err := m.testLogin(loginRequest("203.0.113.220:1"), "operator", goodPass); err != ErrTooManyLoginAttempts {
 		t.Fatalf("expected throttling, got %v", err)
 	}
 	frozen = frozen.Add(loginFailureWindow + time.Second)
-	if _, err := m.LoginFromRequest(loginRequest("203.0.113.220:1"), "operator", goodPass); err != nil {
+	if _, err := m.testLogin(loginRequest("203.0.113.220:1"), "operator", goodPass); err != nil {
 		t.Fatalf("not recovered after the window: %v", err)
 	}
 }
@@ -161,7 +161,7 @@ func TestThrottle_AddressesInOneIPv6PrefixShareOneBudget(t *testing.T) {
 	for i := 0; i < 50; i++ {
 		addr := fmt.Sprintf("[2001:db8:1:2:%x::%x]:4000", i+1, i+7)
 		for k := 0; k < 5; k++ {
-			if _, err := m.LoginFromRequest(loginRequest(addr), "operator", "bad"); err != ErrTooManyLoginAttempts {
+			if _, err := m.testLogin(loginRequest(addr), "operator", "bad"); err != ErrTooManyLoginAttempts {
 				reached++
 			}
 		}
@@ -192,18 +192,18 @@ func TestThrottle_KeyDerivation(t *testing.T) {
 func TestThrottle_DifferentIPv6PrefixesAndIPv4NeighboursAreIndependent(t *testing.T) {
 	m, _ := testManager(t, 0)
 	for i := 0; i < maxLoginFailures; i++ {
-		_, _ = m.LoginFromRequest(loginRequest("[2001:db8:1:2::1]:1"), "operator", "bad")
+		_, _ = m.testLogin(loginRequest("[2001:db8:1:2::1]:1"), "operator", "bad")
 	}
-	if _, err := m.LoginFromRequest(loginRequest("[2001:db8:1:2::ffff]:1"), "operator", goodPass); err != ErrTooManyLoginAttempts {
+	if _, err := m.testLogin(loginRequest("[2001:db8:1:2::ffff]:1"), "operator", goodPass); err != ErrTooManyLoginAttempts {
 		t.Fatalf("same /64 not throttled: %v", err)
 	}
-	if _, err := m.LoginFromRequest(loginRequest("[2001:db8:1:3::1]:1"), "operator", goodPass); err != nil {
+	if _, err := m.testLogin(loginRequest("[2001:db8:1:3::1]:1"), "operator", goodPass); err != nil {
 		t.Fatalf("different /64 wrongly throttled: %v", err)
 	}
 	for i := 0; i < maxLoginFailures; i++ {
-		_, _ = m.LoginFromRequest(loginRequest("192.0.2.1:1"), "operator", "bad")
+		_, _ = m.testLogin(loginRequest("192.0.2.1:1"), "operator", "bad")
 	}
-	if _, err := m.LoginFromRequest(loginRequest("192.0.2.2:1"), "operator", goodPass); err != nil {
+	if _, err := m.testLogin(loginRequest("192.0.2.2:1"), "operator", goodPass); err != nil {
 		t.Fatalf("IPv4 neighbour wrongly throttled: %v", err)
 	}
 }
@@ -211,9 +211,9 @@ func TestThrottle_DifferentIPv6PrefixesAndIPv4NeighboursAreIndependent(t *testin
 func TestThrottle_MalformedRemoteAddrDoesNotPanicOrBypass(t *testing.T) {
 	m, _ := testManager(t, 0)
 	for i := 0; i < maxLoginFailures; i++ {
-		_, _ = m.LoginFromRequest(loginRequest("@"), "operator", "bad")
+		_, _ = m.testLogin(loginRequest("@"), "operator", "bad")
 	}
-	if _, err := m.LoginFromRequest(loginRequest("@"), "operator", goodPass); err != ErrTooManyLoginAttempts {
+	if _, err := m.testLogin(loginRequest("@"), "operator", goodPass); err != ErrTooManyLoginAttempts {
 		t.Fatalf("malformed peer address escaped throttling: %v", err)
 	}
 }
@@ -226,11 +226,11 @@ func TestThrottle_TrustedProxyClientsAreAggregatedByPrefixToo(t *testing.T) {
 	for i := 0; i < maxLoginFailures; i++ {
 		r := loginRequest("10.0.0.1:5555")
 		r.Header.Set("X-Forwarded-For", fmt.Sprintf("2001:db8:9:9:%x::1", i+1))
-		_, _ = m.LoginFromRequest(r, "operator", "bad")
+		_, _ = m.testLogin(r, "operator", "bad")
 	}
 	r := loginRequest("10.0.0.1:5555")
 	r.Header.Set("X-Forwarded-For", "2001:db8:9:9:ffff::1")
-	if _, err := m.LoginFromRequest(r, "operator", goodPass); err != ErrTooManyLoginAttempts {
+	if _, err := m.testLogin(r, "operator", goodPass); err != ErrTooManyLoginAttempts {
 		t.Fatalf("rotating addresses behind a trusted proxy evaded the /64 budget: %v", err)
 	}
 	// Untrusted peers cannot choose their key via XFF.
@@ -250,7 +250,7 @@ func TestGlobalBackstop_RotatingPrefixesCannotGuessWithoutLimit(t *testing.T) {
 	reached := 0
 	for i := 0; i < 500; i++ {
 		addr := fmt.Sprintf("[2001:db8:%x:%x::1]:1", i, i) // 500 different /64s, one guess each
-		if _, err := m.LoginFromRequest(loginRequest(addr), "operator", "bad"); err != ErrTooManyLoginAttempts {
+		if _, err := m.testLogin(loginRequest(addr), "operator", "bad"); err != ErrTooManyLoginAttempts {
 			reached++
 		}
 	}
@@ -259,7 +259,7 @@ func TestGlobalBackstop_RotatingPrefixesCannotGuessWithoutLimit(t *testing.T) {
 	}
 	// Tokens return over time (no permanent lockout).
 	frozen = frozen.Add(globalLoginInterval + 100*time.Millisecond)
-	if _, err := m.LoginFromRequest(loginRequest("[2001:db8:ffff::1]:1"), "operator", goodPass); err != nil {
+	if _, err := m.testLogin(loginRequest("[2001:db8:ffff::1]:1"), "operator", goodPass); err != nil {
 		t.Fatalf("global bucket did not refill: %v", err)
 	}
 }

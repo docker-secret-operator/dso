@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -170,6 +171,9 @@ func runMigrate(opts migrateOptions) error {
 // A nil lookup means planMigration simply skips conflict detection --
 // there can be no conflicts against a vault that doesn't exist yet.
 func buildVaultLookup(_ string) vaultLookupFunc {
+	if derr := requireLocalSecretUse(context.Background()); derr != nil {
+		return func(string, string, string) (bool, bool, error) { return false, false, derr }
+	}
 	v, err := vault.LoadDefault()
 	if err != nil {
 		return nil
@@ -188,6 +192,9 @@ func buildVaultLookup(_ string) vaultLookupFunc {
 // usable as the very first DSO command a new user runs, without requiring
 // a separate manual `docker dso init` step first.
 func loadOrInitVault() (*vault.Vault, error) {
+	if err := requireLocalSecretUse(context.Background()); err != nil {
+		return nil, err
+	}
 	v, err := vault.LoadDefault()
 	if err == nil {
 		return v, nil

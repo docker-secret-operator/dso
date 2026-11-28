@@ -178,6 +178,9 @@ Values must be valid UTF-8 and at most 1MB.`,
 				return err
 			}
 
+			if err := requireLocalSecretUse(cmd.Context()); err != nil {
+				return err
+			}
 			v, err := vault.LoadDefault()
 			if err != nil {
 				return fmt.Errorf("failed to load vault (run 'docker dso init' first): %w", err)
@@ -226,6 +229,9 @@ project "global" is used (the same default as 'secret set', 'secret list' and
 				return err
 			}
 
+			if err := requireLocalSecretUse(cmd.Context()); err != nil {
+				return err
+			}
 			v, err := vault.LoadDefault()
 			if err != nil {
 				return fmt.Errorf("failed to load vault: %w", err)
@@ -263,6 +269,9 @@ func newSecretListCmd() *cobra.Command {
 				project = strings.TrimSpace(args[0])
 			}
 
+			if err := requireLocalSecretUse(cmd.Context()); err != nil {
+				return err
+			}
 			v, err := vault.LoadDefault()
 			if err != nil {
 				return fmt.Errorf("failed to load vault: %w", err)
@@ -322,6 +331,9 @@ func newEnvImportSubCmd() *cobra.Command {
 			}
 			defer func() { _ = file.Close() }()
 
+			if err := requireLocalSecretUse(cmd.Context()); err != nil {
+				return err
+			}
 			v, err := vault.LoadDefault()
 			if err != nil {
 				return fmt.Errorf("failed to load vault: %w", err)

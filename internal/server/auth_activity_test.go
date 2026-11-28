@@ -33,6 +33,7 @@ func installLedger(t *testing.T) (*audit.DurableSink, string) {
 		t.Fatal(err)
 	}
 	p := filepath.Join(dd, "audit.ndjson")
+	_ = audit.InitializeLedger(p) // explicit initialization (H2-C-R2)
 	d, err := audit.OpenDurable(p)
 	if err != nil {
 		t.Fatal(err)

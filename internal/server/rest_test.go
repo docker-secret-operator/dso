@@ -46,6 +46,7 @@ func createTestRESTServer() *RESTServer {
 		// or WebUI session are unaffected (allowAnonymous is only consulted
 		// when neither is configured); enforceCredentialPolicy resets it.
 		allowAnonymous: true,
+		gate:           testGate{},
 	}
 }
 

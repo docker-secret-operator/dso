@@ -206,7 +206,10 @@ func (h *engHarness) reload(ctx context.Context, secretName string, onComplete f
 		return nil
 	}
 	if rid == "" {
-		rid = rotation.NewRotationID()
+		var iderr error
+		if rid, iderr = rotation.NewRotationID(); iderr != nil {
+			panic(iderr)
+		}
 	}
 	h.mu.Lock()
 	hold := h.hold

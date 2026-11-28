@@ -44,6 +44,13 @@ const (
 	// bucket refills; their own successful logins cost nothing.
 	globalLoginInterval = 2 * time.Second
 	globalLoginBurst    = 20
+
+	// maxKnownClients bounds the remembered client keys from which a login recently succeeded. Such a client does
+	// not draw from the global bucket, so traffic from strangers cannot keep it out; its own failure budget still
+	// applies. In memory only.
+	maxKnownClients = 64
+	// reservedPendingLogins of MaxPendingLogins are kept for known clients.
+	reservedPendingLogins = 4
 )
 
 // loginAttempts tracks one client key.
@@ -68,6 +75,7 @@ type loginLimiter struct {
 	mu       sync.Mutex
 	attempts map[string]*loginAttempts
 	global   *rate.Limiter
+	known    map[string]time.Time // client key -> last successful login
 
 	// now is overridable for tests.
 	now func() time.Time
@@ -77,6 +85,7 @@ func newLoginLimiter() *loginLimiter {
 	l := &loginLimiter{
 		attempts: make(map[string]*loginAttempts),
 		global:   rate.NewLimiter(rate.Every(globalLoginInterval), globalLoginBurst),
+		known:    make(map[string]time.Time),
 		now:      time.Now,
 	}
 	go l.cleanupLoop()
@@ -98,7 +107,7 @@ const (
 type reservation struct {
 	l    *loginLimiter
 	key  string
-	glob *rate.Reservation
+	glob *rate.Reservation // nil for a known client
 	done bool
 }
 
@@ -117,10 +126,13 @@ func (l *loginLimiter) reserve(key string) *reservation {
 	if ok && a.failures+a.inflight >= maxLoginFailures {
 		return nil
 	}
-	g := l.global.ReserveN(now, 1)
-	if !g.OK() || g.DelayFrom(now) > 0 {
-		g.CancelAt(now)
-		return nil
+	var g *rate.Reservation
+	if _, known := l.known[key]; !known {
+		g = l.global.ReserveN(now, 1)
+		if !g.OK() || g.DelayFrom(now) > 0 {
+			g.CancelAt(now)
+			return nil
+		}
 	}
 	if !ok {
 		a = &loginAttempts{}
@@ -166,14 +178,37 @@ func (r *reservation) finish(o loginOutcome) {
 		a.failures++
 	case outcomeSuccess:
 		a.failures = 0
-		r.glob.CancelAt(now) // a correct password is not a guess: refund the global token
+		r.refund(now) // a correct password is not a guess: refund the global token
+		l.rememberLocked(r.key, now)
 	case outcomeNeutral:
-		r.glob.CancelAt(now)
+		r.refund(now)
 	}
 	if a.failures == 0 && a.inflight == 0 {
 		delete(l.attempts, r.key)
 	}
 }
+
+func (r *reservation) refund(now time.Time) {
+	if r.glob != nil {
+		r.glob.CancelAt(now)
+	}
+}
+
+// rememberLocked records a client from which a login succeeded, evicting the least recently successful one.
+func (l *loginLimiter) rememberLocked(key string, now time.Time) {
+	if _, ok := l.known[key]; !ok && len(l.known) >= maxKnownClients {
+		oldest, at := "", now
+		for k, t := range l.known {
+			if oldest == "" || t.Before(at) {
+				oldest, at = k, t
+			}
+		}
+		delete(l.known, oldest)
+	}
+	l.known[key] = now
+}
+
+func (r *reservation) knownClient() bool { return r.glob == nil }
 
 func (l *loginLimiter) cleanupLoop() {
 	ticker := time.NewTicker(loginLimiterCleanupInterval)
@@ -366,41 +401,6 @@ type loginRateLimitError struct{}
 
 func (e *loginRateLimitError) Error() string {
 	return "webuiauth: too many failed login attempts"
-}
-
-// LoginFromRequest wraps Login with failure throttling per client key (IPv4
-// address or IPv6 /64) plus a global bound on password verifications.
-//
-// An attempt is RESERVED before bcrypt runs, so concurrent requests cannot
-// all pass a budget check before any failure is recorded. The reservation is
-// resolved as follows:
-//
-//   - wrong credentials: counted as a failure for the key;
-//   - correct credentials: the key's failure counter is reset and the global
-//     token refunded;
-//   - any other outcome (internal error, panic): released without counting,
-//     because the credential was not actually tested.
-//
-// Over budget, it returns ErrTooManyLoginAttempts without running bcrypt, so
-// a throttled request costs no more than any other rejected request.
-func (m *Manager) LoginFromRequest(r *http.Request, username, password string) (*Session, error) {
-	res := m.loginLimiter().reserve(m.clientKey(r))
-	if res == nil {
-		return nil, ErrTooManyLoginAttempts
-	}
-	defer res.finish(outcomeNeutral) // panic safety net; no-op after an explicit finish
-
-	ci := ClientInfo{UserAgent: r.UserAgent(), IP: m.clientIP(r)}
-	sess, err := m.login(username, password, ci)
-	switch err {
-	case nil:
-		res.finish(outcomeSuccess)
-	case ErrInvalidCredentials:
-		res.finish(outcomeFailure)
-	default:
-		res.finish(outcomeNeutral)
-	}
-	return sess, err
 }
 
 // loginLimiter lazily initializes m.limiter under m.mu so existing callers

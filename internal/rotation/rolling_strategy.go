@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/docker-secret-operator/dso/internal/audit"
 	"sort"
 	"strings"
 	"time"
@@ -344,7 +345,10 @@ func (rs *RollingStrategy) Execute(ctx context.Context, containerID string, newE
 
 	rs.rid = RotationIDFrom(ctx)
 	if rs.rid == "" {
-		rs.rid = NewRotationID()
+		// no identity => nothing is created, renamed or journalled
+		if rs.rid, err = NewRotationID(); err != nil {
+			return fmt.Errorf("rotation not started: %w", err)
+		}
 	}
 
 	originalName := strings.TrimPrefix(inspect.Name, "/")
@@ -414,6 +418,12 @@ func (rs *RollingStrategy) Execute(ctx context.Context, containerID string, newE
 	// client traffic at a container that is not listening yet.
 	if rs.OnShadowCreated != nil {
 		rs.OnShadowCreated(newContainerID)
+	}
+
+	// The running rotation may deliver to this replacement of its authorized destination, and to no other container.
+	if err := audit.AddDestination(ctx, containerID, newContainerID); err != nil {
+		rs.discardShadow(ctx, newContainerID, tempNewName, false) // never started: the original is untouched
+		return fmt.Errorf("replacement not authorized: %w", err)
 	}
 
 	// Step 3.5 (N19): file-mode secrets are NOT written before start. The candidate was

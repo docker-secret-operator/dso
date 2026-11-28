@@ -18,6 +18,7 @@ func auditFileFixture(t *testing.T, n int) string {
 		t.Fatal(err)
 	}
 	p := filepath.Join(sd, "audit.jsonl")
+	_ = audit.InitializeLedger(p) // explicit initialization (H2-C-R2)
 	d, err := audit.OpenDurable(p)
 	if err != nil {
 		t.Fatal(err)

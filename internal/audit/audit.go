@@ -43,7 +43,7 @@ func InitAuditLogger(l *zap.Logger) {
 }
 
 // Log records a compliant JSON event structure to standard out
-func Log(_ context.Context, action string, user string, provider string, secretName string, containerID string, status string) {
+func Log(ctx context.Context, action string, user string, provider string, secretName string, containerID string, status string) {
 	if auditLogger == nil {
 		InitAuditLogger(nil)
 	}
@@ -65,6 +65,10 @@ func Log(_ context.Context, action string, user string, provider string, secretN
 	// Durable, hash-chained copy of EVERY event (best effort: a sink failure is
 	// counted and logged, never allowed to fail the audited operation).
 	if d := durable.Load(); d != nil {
+		if !d.registered(ctx) {
+			d.noteUnregistered()
+			auditLogger.Error("audit event reported by an unregistered producer", zap.String("event", action))
+		}
 		if err := d.Append(action, user, provider, secretName, containerID, status); err != nil {
 			durableFailure.Add(1)
 			observability.AuditDurableWriteFailuresTotal.Inc()

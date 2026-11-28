@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -580,7 +579,11 @@ func (st *StateTracker) startRotation(rotationID, providerName, secretName, orig
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if rotationID == "" {
-		rotationID = newRotationID()
+		id, err := rotation.NewRotationID()
+		if err != nil {
+			return err // nothing is staged or persisted
+		}
+		rotationID = id
 	}
 	if st.byID(rotationID) != nil {
 		return fmt.Errorf("%w: %q", ErrRotationIDInUse, rotationID)
@@ -1531,14 +1534,6 @@ func unionIDs(have, add []string) []string {
 		}
 	}
 	return out
-}
-
-func newRotationID() string {
-	b := make([]byte, 8)
-	if _, err := rand.Read(b); err != nil {
-		return fmt.Sprintf("rot-%d", time.Now().UnixNano())
-	}
-	return "rot-" + hex.EncodeToString(b)
 }
 
 func (st *StateTracker) loadStates() error {

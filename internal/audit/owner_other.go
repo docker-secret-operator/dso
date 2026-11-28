@@ -9,18 +9,32 @@ import (
 
 type fileID struct{ dev, ino uint64 }
 
-func checkStateDir(string) error {
+type dirHandle struct{}
+
+type ownerGuard struct{}
+
+type statter interface{ Stat() (os.FileInfo, error) }
+
+func unsupported() error {
 	return fmt.Errorf("%w: platform has no advisory file locking", ErrAuditUnsafePath)
 }
 
-func acquireOwnership(string) (*os.File, error) {
-	return nil, fmt.Errorf("%w: platform has no advisory file locking", ErrAuditUnsafePath)
-}
+func checkStateDir(string) error { return unsupported() }
+
+func openDirHandle(string) (*dirHandle, error) { return nil, unsupported() }
+
+func acquireOwnershipAt(*dirHandle) (*os.File, fileID, error) { return nil, fileID{}, unsupported() }
+
+func acquireOwnership(string) (*os.File, error) { return nil, unsupported() }
 
 func releaseOwnership(*os.File) {}
 
-func openLedger(string) (*os.File, fileID, error) {
-	return nil, fileID{}, fmt.Errorf("%w: platform has no advisory file locking", ErrAuditUnsafePath)
-}
+func openLedgerAt(*dirHandle, string) (*os.File, fileID, error) { return nil, fileID{}, unsupported() }
 
-func descriptorIs(interface{ Stat() (os.FileInfo, error) }, fileID) bool { return false }
+func (h *dirHandle) close() {}
+
+func newOwnerGuard(*dirHandle, string, fileID) *ownerGuard { return nil }
+
+func (g *ownerGuard) close() {}
+
+func (g *ownerGuard) verify(statter, fileID, statter, int64) error { return unsupported() }

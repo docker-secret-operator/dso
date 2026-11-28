@@ -169,15 +169,15 @@ func TestLoginThrottle_BehindProxy_IsPerRealClient(t *testing.T) {
 	operator := func() *http.Request { return reqFrom("10.0.0.1:1001", "198.51.100.7") }
 
 	for i := 0; i < maxLoginFailures; i++ {
-		if _, err := m.LoginFromRequest(attacker(), "op", "wrong"); err != ErrInvalidCredentials {
+		if _, err := m.testLogin(attacker(), "op", "wrong"); err != ErrInvalidCredentials {
 			t.Fatalf("attempt %d: %v", i, err)
 		}
 	}
-	if _, err := m.LoginFromRequest(attacker(), "op", "wrong"); err != ErrTooManyLoginAttempts {
+	if _, err := m.testLogin(attacker(), "op", "wrong"); err != ErrTooManyLoginAttempts {
 		t.Fatalf("attacker not throttled: %v", err)
 	}
 	// The real operator, same proxy IP, different forwarded client, is unaffected.
-	if _, err := m.LoginFromRequest(operator(), "op", "pw-for-hardening-tests"); err != nil {
+	if _, err := m.testLogin(operator(), "op", "pw-for-hardening-tests"); err != nil {
 		t.Fatalf("operator locked out by attacker behind the same proxy: %v", err)
 	}
 }
@@ -185,9 +185,9 @@ func TestLoginThrottle_BehindProxy_IsPerRealClient(t *testing.T) {
 func TestLoginThrottle_WithoutTrustedProxy_SpoofedHeaderCannotEvadeLimit(t *testing.T) {
 	m, _ := hardeningManager(t, time.Hour)
 	for i := 0; i < maxLoginFailures; i++ {
-		_, _ = m.LoginFromRequest(reqFrom("203.0.113.9:1", "198.51.100."+string(rune('1'+i))), "op", "wrong")
+		_, _ = m.testLogin(reqFrom("203.0.113.9:1", "198.51.100."+string(rune('1'+i))), "op", "wrong")
 	}
-	if _, err := m.LoginFromRequest(reqFrom("203.0.113.9:1", "198.51.100.99"), "op", "wrong"); err != ErrTooManyLoginAttempts {
+	if _, err := m.testLogin(reqFrom("203.0.113.9:1", "198.51.100.99"), "op", "wrong"); err != ErrTooManyLoginAttempts {
 		t.Fatalf("rotating X-Forwarded-For evaded the throttle: %v", err)
 	}
 }

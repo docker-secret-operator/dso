@@ -33,7 +33,7 @@ func throttledWithHops(t *testing.T, trusted []string, peer string, hop func(int
 		r := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
 		r.RemoteAddr = peer
 		r.Header.Set("X-Forwarded-For", hop(i))
-		if _, err := m.LoginFromRequest(r, "op", "wrong"); err == ErrTooManyLoginAttempts {
+		if _, err := m.testLogin(r, "op", "wrong"); err == ErrTooManyLoginAttempts {
 			n++
 		}
 	}
@@ -104,12 +104,12 @@ func TestTrustedProxy_MatchAllEntryAlongsideRealProxy_StillThrottlesPerRealClien
 		return r
 	}
 	for i := 0; i < maxLoginFailures; i++ {
-		_, _ = m.LoginFromRequest(from("10.0.0.1:1", "198.51.100.66"), "op", "wrong")
+		_, _ = m.testLogin(from("10.0.0.1:1", "198.51.100.66"), "op", "wrong")
 	}
-	if _, err := m.LoginFromRequest(from("10.0.0.1:1", "198.51.100.66"), "op", "wrong"); err != ErrTooManyLoginAttempts {
+	if _, err := m.testLogin(from("10.0.0.1:1", "198.51.100.66"), "op", "wrong"); err != ErrTooManyLoginAttempts {
 		t.Fatalf("attacker behind the real proxy not throttled: %v", err)
 	}
-	if _, err := m.LoginFromRequest(from("10.0.0.1:2", "198.51.100.7"), "op", "pw-for-hardening-tests"); err != nil {
+	if _, err := m.testLogin(from("10.0.0.1:2", "198.51.100.7"), "op", "pw-for-hardening-tests"); err != nil {
 		t.Fatalf("operator behind the same proxy locked out: %v", err)
 	}
 	// And a direct client (not the proxy) still cannot pick an identity.

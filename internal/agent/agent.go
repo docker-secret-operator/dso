@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"github.com/docker-secret-operator/dso/internal/audit"
 	"log"
 	"sync"
 	"time"
@@ -214,6 +215,9 @@ func (a *Agent) handleEvent(ctx context.Context, msg events.Message) {
 }
 
 func (a *Agent) inject(ctx context.Context, containerID string, serviceSecrets resolver.ServiceSecrets) error {
+	if err := audit.RequireSecret(ctx, "", ""); err != nil {
+		return err
+	}
 	filesToInject := make(map[string]string)
 
 	for filePath, hash := range serviceSecrets.FileSecrets {

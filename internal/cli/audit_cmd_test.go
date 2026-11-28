@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"github.com/docker-secret-operator/dso/internal/agent"
 	"github.com/docker-secret-operator/dso/internal/setup"
@@ -38,6 +39,7 @@ func writeAudit(t *testing.T, n int) string {
 		t.Fatal(err)
 	}
 	p := filepath.Join(sd, "audit.jsonl")
+	_ = audit.InitializeLedger(p) // explicit initialization (H2-C-R2)
 	d, err := audit.OpenDurable(p)
 	if err != nil {
 		t.Fatal(err)
@@ -129,15 +131,30 @@ func TestStartDurableAudit_BestEffortOnFailureAndInstallsOnSuccess(t *testing.T)
 		t.Fatalf("failure must be logged loudly, got %d entries", logs.Len())
 	}
 
-	// Success: sink installed, status enabled, teardown detaches it.
+	// Success: sink installed, status enabled. Teardown closes it but leaves it installed, so that a late report
+	// is refused and counted instead of silently vanishing (H2-D.1-R1, F01).
 	good := filepath.Join(t.TempDir(), "state", "audit.jsonl")
+	if err := audit.InitializeLedger(good); err != nil { // a normal start no longer initializes (H2-C-R2)
+		t.Fatal(err)
+	}
 	closeFn, gerr := startDurableAudit(logger, good)
 	if gerr != nil || closeFn == nil || audit.DurablePath() != good || !audit.CurrentDurableStatus().Enabled {
 		t.Fatal("sink not installed")
 	}
 	closeFn()
-	if audit.CurrentDurableStatus().Enabled {
-		t.Fatal("teardown must detach the sink")
+	t.Cleanup(func() { audit.SetDurable(nil) })
+	st := audit.CurrentDurableStatus()
+	if !st.Closed || st.Healthy || st.CriticalEligible {
+		t.Fatalf("teardown must close the sink: %+v", st)
+	}
+	before := audit.DurableWriteFailures()
+	audit.Log(context.Background(), "auth_login", "late", "", "", "", "success")
+	if st := audit.CurrentDurableStatus(); audit.DurableWriteFailures() != before+1 || st.LostEvents != 1 || st.RejectedEvents != 0 {
+		t.Fatalf("a late report must be counted as a loss: %+v", st)
+	}
+	records, err := audit.ReadVerified(good)
+	if err != nil || len(records) != 0 {
+		t.Fatalf("nothing may be appended after close: %d %v", len(records), err)
 	}
 }
 

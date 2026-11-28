@@ -84,6 +84,7 @@ func writeRotationUnavailable(w http.ResponseWriter) {
 
 // RESTServer handles administrative REST API requests
 type RESTServer struct {
+	gate  webuiauth.Gate // nil: the durable audit gate. Only tests of this package set it.
 	Cache *agent.SecretCache
 	// TriggerEngine is the managed rotation engine (production: the
 	// *agent.TriggerEngine of `dso agent`). It is the ONLY way this server
@@ -226,6 +227,11 @@ func newRESTHTTPServer(addr string, h http.Handler) *http.Server {
 const maxRequestBodyBytes = 64 * 1024 // 64 KB
 
 func (s *RESTServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/api/events/ws" { // the event stream reports no audit event and never ends by itself
+		ctx, producingDone := audit.Producing(r.Context())
+		defer producingDone()
+		r = r.WithContext(ctx)
+	}
 	// WebUI static assets: anything that isn't under /api and isn't /health
 	// is delegated to the embedded static/SPA-fallback handler, before the
 	// API auth gate below. The prefix check is deliberately "/api" (not
@@ -437,32 +443,40 @@ func (s *RESTServer) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sess, err := s.WebUIAuth.LoginFromRequest(r, creds.Username, creds.Password)
-	if err != nil {
-		// The attempted username is attacker-controlled (and may hold a
-		// mistyped password), so it is never recorded; the actor is
-		// "unauthenticated" and no client address is logged (see audit_actor.go).
-		if err == webuiauth.ErrTooManyLoginAttempts {
-			observability.RESTLoginAttemptsTotal.WithLabelValues("rate_limited").Inc()
-			audit.Log(r.Context(), auditAuthLoginEvent, actorUnauthenticated, "", "", "", "rate_limited")
-			http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
-			return
+	login, err := s.WebUIAuth.LoginFromRequest(r, creds.Username, creds.Password, s.loginGate())
+	switch {
+	case errors.Is(err, webuiauth.ErrTooManyLoginAttempts):
+		observability.RESTLoginAttemptsTotal.WithLabelValues("rate_limited").Inc()
+		if g, ok := s.loginGate().(interface{ Throttled() }); ok {
+			g.Throttled() // bounded, nonblocking telemetry; the refusal does not depend on it
 		}
+		http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
+		return
+	case errors.Is(err, webuiauth.ErrInvalidCredentials): // the gate recorded it as bounded telemetry
 		observability.RESTLoginAttemptsTotal.WithLabelValues("failure").Inc()
-		audit.Log(r.Context(), auditAuthLoginEvent, actorUnauthenticated, "", "", "", "failure")
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	case err != nil:
+		observability.RESTLoginAttemptsTotal.WithLabelValues("unavailable").Inc()
+		writeAuthUnavailable(w)
 		return
 	}
 	observability.RESTLoginAttemptsTotal.WithLabelValues("success").Inc()
-	audit.Log(r.Context(), auditAuthLoginEvent, webuiActor(sess.Username).Name, "", "", "", "success")
 
-	http.SetCookie(w, s.WebUIAuth.SessionCookie(sess))
+	http.SetCookie(w, s.WebUIAuth.SessionCookie(login.Session))
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(`{"status":"ok"}`))
+	// A failed write or flush means the client does not hold the token: the session is revoked.
+	_, werr := w.Write([]byte(`{"status":"ok"}`))
+	if werr == nil {
+		if ferr := http.NewResponseController(w).Flush(); ferr != nil && !errors.Is(ferr, http.ErrNotSupported) {
+			werr = ferr
+		}
+	}
+	if werr != nil {
+		login.ResponseFailed()
+	}
 }
 
-// handleAuthLogout invalidates the session tied to the request's cookie, if
-// any, and clears the cookie in the browser.
 func (s *RESTServer) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	if s.WebUIAuth == nil {
 		http.Error(w, "WebUI is disabled", http.StatusNotFound)
@@ -710,6 +724,12 @@ func (s *RESTServer) handleSecretUpdate(w http.ResponseWriter, r *http.Request) 
 	pCfg, ok := s.Config.Providers[pName]
 	if !ok {
 		http.Error(w, "Provider not found", http.StatusBadRequest)
+		return
+	}
+
+	if err := audit.Admit(audit.AdmitRotation); err != nil {
+		s.Logger.Warn("Webhook rotation refused by the audit mode", zap.String("secret", targetSecret.Name))
+		writeModeRefused(w)
 		return
 	}
 
@@ -1461,6 +1481,12 @@ func (s *RESTServer) handleSecretRotate(w http.ResponseWriter, r *http.Request) 
 
 	actor := s.actorFromContext(r).String()
 
+	if err := audit.Admit(audit.AdmitRotation); err != nil {
+		audit.Log(r.Context(), "manual_rotation_triggered", actor, "", name, "", "failure")
+		writeModeRefused(w)
+		return
+	}
+
 	// TriggerReload returns quickly: synchronously it either finds no
 	// managed containers for this secret (error, no rotation happened) or
 	// kicks off the real rotation work asynchronously and returns nil right
@@ -1973,7 +1999,29 @@ func (s *RESTServer) handleAuthPolicy(w http.ResponseWriter, r *http.Request) {
 }
 
 // authActivityEvents are the ledger events the Access page's activity list shows.
-var authActivityEvents = []string{auditAuthLoginEvent, auditAuthLogoutEvent, auditSessionRevokeEvent, auditSessionsRevokeEvent}
+// Authorization records (auth_authorization) are deliberately NOT listed: they are permissions, not logins.
+var authActivityEvents = []string{auditAuthLoginEvent, audit.OutcomeEvent, auditAuthLogoutEvent, auditSessionRevokeEvent, auditSessionsRevokeEvent}
+
+// presentAuthActivity shows a committed session outcome as the completed login it is, in the shape the page
+// already understands, and a later response failure (the session was revoked) with its own status. Every other
+// outcome is not a login and is left to the export. The ledger records are not changed.
+func presentAuthActivity(in []audit.AuthEvent) []audit.AuthEvent {
+	out := make([]audit.AuthEvent, 0, len(in))
+	for _, e := range in {
+		if e.Event == audit.OutcomeEvent {
+			switch e.Status {
+			case audit.OutcomeSessionCommitted:
+				e.Event, e.Status = auditAuthLoginEvent, "success"
+			case audit.OutcomeResponseFailed: // committed, then revoked: shown as such, never hidden
+				e.Event = auditAuthLoginEvent
+			default:
+				continue
+			}
+		}
+		out = append(out, e)
+	}
+	return out
+}
 
 const defaultAuthActivityLimit = 25
 
@@ -2024,6 +2072,7 @@ func (s *RESTServer) handleAuthActivity(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "Audit trail unavailable", http.StatusInternalServerError)
 		return
 	}
+	page.Events = presentAuthActivity(page.Events)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	if err := json.NewEncoder(w).Encode(page); err != nil {

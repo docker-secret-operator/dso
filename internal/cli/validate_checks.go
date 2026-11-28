@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"sort"
@@ -275,6 +276,13 @@ func checkSecretExistence(refs []dsoReference) []setup.DoctorCheck {
 		}
 	}
 
+	if derr := requireLocalSecretUse(context.Background()); derr != nil {
+		return []setup.DoctorCheck{{
+			ID: "DSO-VALIDATE-006", Category: validateCatSecrets, Status: setup.DoctorInfo,
+			Name: "Secret existence", Description: "Whether each referenced secret exists in its backing store",
+			Detail: fmt.Sprintf("NOT CHECKED / %v", derr),
+		}}
+	}
 	v, err := vault.LoadDefault()
 	if err != nil {
 		return []setup.DoctorCheck{{

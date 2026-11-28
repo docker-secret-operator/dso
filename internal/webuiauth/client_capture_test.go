@@ -31,7 +31,7 @@ func loginReq(ua, remote, xff string) *http.Request {
 
 func TestLoginFromRequest_CapturesSanitizedUserAgentAndPeerIP(t *testing.T) {
 	m := newCaptureManager(t)
-	sess, err := m.LoginFromRequest(loginReq("Mozilla/5.0\x00\x1b[31m (X11; Linux) Firefox/130.0", "198.51.100.7:5555", ""), "op", "pw-for-capture-test-1")
+	sess, err := m.testLogin(loginReq("Mozilla/5.0\x00\x1b[31m (X11; Linux) Firefox/130.0", "198.51.100.7:5555", ""), "op", "pw-for-capture-test-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestLoginFromRequest_CapturesSanitizedUserAgentAndPeerIP(t *testing.T) {
 
 func TestLoginFromRequest_UserAgentIsBounded(t *testing.T) {
 	m := newCaptureManager(t)
-	sess, err := m.LoginFromRequest(loginReq(strings.Repeat("é", 1000), "198.51.100.7:1", ""), "op", "pw-for-capture-test-1")
+	sess, err := m.testLogin(loginReq(strings.Repeat("é", 1000), "198.51.100.7:1", ""), "op", "pw-for-capture-test-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestLoginFromRequest_UserAgentIsBounded(t *testing.T) {
 func TestClientIP_ForwardedForIsIgnoredUnlessThePeerIsATrustedProxy(t *testing.T) {
 	m := newCaptureManager(t)
 	// untrusted peer: a spoofed header must not be recorded
-	sess, err := m.LoginFromRequest(loginReq("ua", "198.51.100.7:1", "203.0.113.99"), "op", "pw-for-capture-test-1")
+	sess, err := m.testLogin(loginReq("ua", "198.51.100.7:1", "203.0.113.99"), "op", "pw-for-capture-test-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestClientIP_ForwardedForIsIgnoredUnlessThePeerIsATrustedProxy(t *testing.T
 	if err := m.SetTrustedProxies([]string{"10.0.0.0/8"}); err != nil {
 		t.Fatal(err)
 	}
-	sess, err = m.LoginFromRequest(loginReq("ua", "10.0.0.5:1", "203.0.113.99"), "op", "pw-for-capture-test-1")
+	sess, err = m.testLogin(loginReq("ua", "10.0.0.5:1", "203.0.113.99"), "op", "pw-for-capture-test-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestSnapshots_ExpiryTimesStatusAndNoToken(t *testing.T) {
 	m.SetMaxLifetime(time.Hour)
 	now := time.Now()
 	m.now = func() time.Time { return now }
-	sess, err := m.LoginFromRequest(loginReq("ua-one", "198.51.100.7:1", ""), "op", "pw-for-capture-test-1")
+	sess, err := m.testLogin(loginReq("ua-one", "198.51.100.7:1", ""), "op", "pw-for-capture-test-1")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -178,12 +178,17 @@ type jstate struct {
 	strategy string
 }
 
-func (r *ReloaderController) newJState(ctx context.Context, strategy string) *jstate {
+// newJState keeps the identity carried by ctx; only an operation that has none gets a new one. When none can
+// be allocated the caller must not journal or change anything.
+func (r *ReloaderController) newJState(ctx context.Context, strategy string) (*jstate, error) {
 	rid := rotation.RotationIDFrom(ctx)
 	if rid == "" {
-		rid = rotation.NewRotationID()
+		var err error
+		if rid, err = rotation.NewRotationID(); err != nil {
+			return nil, err
+		}
 	}
-	return &jstate{rid: rid, strategy: strategy}
+	return &jstate{rid: rid, strategy: strategy}, nil
 }
 
 // jIntent persists an INTENT before the guarded action. With no journal it is a
@@ -227,7 +232,7 @@ var signalMu sync.Map // containerID -> *sync.Mutex
 
 // resolveSignalPlan maps the secrets a target depends on to file specs. It
 // rejects env-mode secrets and missing cache entries before anything is changed.
-func (r *ReloaderController) resolveSignalPlan(target *TargetContainer) (specs []rotation.FileSecretSpec, sig string, err error) {
+func (r *ReloaderController) resolveSignalPlan(ctx context.Context, target *TargetContainer) (specs []rotation.FileSecretSpec, sig string, err error) {
 	if r.Config == nil || r.Cache == nil {
 		return nil, "", errors.New("signal rotation: controller has no configuration or secret cache")
 	}
@@ -268,6 +273,11 @@ func (r *ReloaderController) resolveSignalPlan(target *TargetContainer) (specs [
 				pName = name
 				break
 			}
+		}
+		// the authorization covers the rotated secret only: a container whose files come from several secrets
+		// cannot be served by it
+		if err := audit.RequireRotation(ctx, sec.Name); err != nil {
+			return nil, "", fmt.Errorf("signal rotation: secret %q: %w; nothing delivered, no signal sent", sec.Name, err)
 		}
 		data, found := r.Cache.Get(fmt.Sprintf("%s:%s", pName, sec.Name))
 		if !found {
@@ -322,12 +332,15 @@ func (r *ReloaderController) signalRotation(ctx context.Context, ops signalOps, 
 		return out, errors.New("signal rotation: container is not running")
 	}
 
-	specs, sig, err := r.resolveSignalPlan(target)
+	specs, sig, err := r.resolveSignalPlan(ctx, target)
 	if err != nil {
 		return out, err
 	}
 
-	js := r.newJState(ctx, "signal")
+	js, err := r.newJState(ctx, "signal")
+	if err != nil {
+		return out, &SignalRotationError{State: SignalNothingPublished, Stage: "journal", Cause: err}
+	}
 	totalFiles := 0
 	for _, sp := range specs {
 		totalFiles += len(sp.Data)
@@ -411,6 +424,8 @@ func (r *ReloaderController) signalRotation(ctx context.Context, ops signalOps, 
 // the production ops, audits and logs the REAL outcome, and returns the error to
 // record. It never claims adoption.
 func (r *ReloaderController) runSignalRotation(ctx context.Context, target *TargetContainer, serviceName, secretName string) error {
+	ctx, producingDone := audit.Producing(ctx)
+	defer producingDone()
 	provider := r.resolveSecretProvider(secretName)
 	out, err := r.signalRotation(ctx, r.defaultSignalOps(), target, serviceName, secretName)
 	if err != nil {

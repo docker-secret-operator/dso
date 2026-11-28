@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"github.com/docker-secret-operator/dso/internal/audit"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -57,6 +58,10 @@ func InjectFiles(ctx context.Context, cli *client.Client, containerID string, fi
 func InjectFilesWithOptions(ctx context.Context, cli *client.Client, containerID string, files map[string]string, uid, gid int, opts Options) error {
 	if len(files) == 0 {
 		return nil
+	}
+	// Materialization boundary: only an open rotation naming this container permits it.
+	if err := audit.RequireDelivery(ctx, containerID); err != nil {
+		return err
 	}
 	if _, err := resolveDir(opts.Dir); err != nil {
 		return err

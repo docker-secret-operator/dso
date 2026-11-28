@@ -11,7 +11,9 @@ package watcher
 // against the pre-fix code, where they fail; they pass with the fix.
 
 import (
+	"context"
 	"encoding/json"
+	"github.com/docker-secret-operator/dso/internal/rotation"
 	"net/http"
 	"strings"
 	"sync"
@@ -27,6 +29,7 @@ type n22Daemon struct {
 	log      []string
 	execErr  bool
 	startErr bool   // the replacement's start fails
+	gated    bool   // the original carries the startup gate
 	health   string // replacement health ("healthy" when empty)
 }
 
@@ -53,6 +56,11 @@ func (d *n22Daemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		in.Config.Labels = map[string]string{}
 		in.State = &container.State{Running: true}
 		withTmpfsAndCmd(&in, "/run/secrets/dso")
+		if d.gated {
+			if err := rotation.ArmGate(in.Config, []rotation.FileSecretSpec{{Path: "/run/secrets/dso", Data: map[string]string{"value": "x"}}}, 0); err != nil {
+				panic(err)
+			}
+		}
 		b, _ := json.Marshal(in)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(b)
@@ -165,11 +173,11 @@ func TestN22_FileSecretUnavailableIsTyped(t *testing.T) {
 	sec := n22FileSecret()
 	sec.Inject.Path = ""
 	if _, rerr := n22Controller(t, d, "restart", map[string]map[string]string{"vault:db": {"value": "x"}}, sec, dsoConfig.InjectionConfig{}).
-		resolveFileSpecs(&TargetContainer{ID: "orig-1", Secrets: []string{"db"}}); !isUnavailable(rerr) {
+		resolveFileSpecs(context.Background(), &TargetContainer{ID: "orig-1", Secrets: []string{"db"}}); !isUnavailable(rerr) {
 		t.Fatalf("missing path: %v", rerr)
 	}
 	if _, rerr := n22Controller(t, d, "restart", map[string]map[string]string{"vault:db": {}}, n22FileSecret(), dsoConfig.InjectionConfig{}).
-		resolveFileSpecs(&TargetContainer{ID: "orig-1", Secrets: []string{"db"}}); !isUnavailable(rerr) {
+		resolveFileSpecs(context.Background(), &TargetContainer{ID: "orig-1", Secrets: []string{"db"}}); !isUnavailable(rerr) {
 		t.Fatalf("empty value: %v", rerr)
 	}
 }

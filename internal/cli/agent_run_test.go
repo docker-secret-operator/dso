@@ -46,6 +46,9 @@ func agentTestEnv(t *testing.T) (cfgPath, dir string) {
 	auditDir := filepath.Join(dir, "audit-state")
 	refuseRealAuditState(t, auditDir)
 	testDurableAuditPath = func() string { return filepath.Join(auditDir, "audit.jsonl") }
+	if err := audit.InitializeLedger(testDurableAuditPath()); err != nil { // a normal start no longer initializes (H2-C-R2)
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { testDurableAuditPath = nil })
 	// Never manage the canonical /run/dso, even when the tests happen to run as
 	// root (a container, a developer shell): a custom --socket path is used.
@@ -229,6 +232,7 @@ func TestRealAuditStateGuard(t *testing.T) {
 
 func TestAgent_RefusesToStartWhenAnotherProcessOwnsTheAuditLedger(t *testing.T) {
 	cfg, dir := agentTestEnv(t)
+	_ = audit.InitializeLedger(testDurableAuditPath())      // explicit initialization (H2-C-R2)
 	owner, err := audit.OpenDurable(testDurableAuditPath()) // stands in for the other process holding the lock
 	if err != nil {
 		t.Fatal(err)

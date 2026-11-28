@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"github.com/docker-secret-operator/dso/internal/audit"
 	"strings"
 
 	"github.com/docker-secret-operator/dso/internal/compose"
@@ -199,6 +200,9 @@ func processSecretURI(uri string, v *vault.Vault, composeProject, serviceName, k
 			return "", false, fmt.Errorf("env key '%s': %w", key, err)
 		}
 
+		if err := audit.RequireSecret(context.Background(), "", ""); err != nil {
+			return "", false, fmt.Errorf("env key '%s': %w", key, err)
+		}
 		sec, err := v.Get(targetProject, secretPath)
 		if err != nil {
 			return "", false, fmt.Errorf("env key '%s': failed to read vault: %w", key, err)
@@ -221,6 +225,9 @@ func processSecretURI(uri string, v *vault.Vault, composeProject, serviceName, k
 			return "", false, fmt.Errorf("env key '%s': %w", key, err)
 		}
 
+		if err := audit.RequireSecret(context.Background(), "", ""); err != nil {
+			return "", false, fmt.Errorf("env key '%s': %w", key, err)
+		}
 		sec, err := v.Get(targetProject, secretPath)
 		if err != nil {
 			return "", false, fmt.Errorf("env key '%s': failed to read vault: %w", key, err)

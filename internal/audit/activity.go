@@ -40,8 +40,8 @@ const (
 	// MaxActivityPage is the largest page a caller may request.
 	MaxActivityPage = 100
 	// maxActivityLine bounds one ledger line while scanning. Real records are a few
-	// hundred bytes; anything larger is treated as corruption, not buffered.
-	maxActivityLine = 64 << 10
+	// hundred bytes; anything larger than the ledger-wide MaxRecordBytes is corruption, not buffered.
+	maxActivityLine = MaxRecordBytes
 	// fullReverifyEvery bounds how long an untouched prefix is trusted from the cache.
 	fullReverifyEvery = 5 * time.Minute
 )
@@ -81,10 +81,9 @@ type activityFile interface {
 
 type activityState struct {
 	dev, ino   uint64
-	off        int64 // verified, acknowledged prefix length
-	seq        uint64
-	prev       [sha256.Size]byte
-	lastStart  int64 // offset of the last verified line
+	off        int64      // verified, acknowledged prefix length
+	chain      chainState // verified chain tip (sequence, hash, schema version)
+	lastStart  int64      // offset of the last verified line
 	lastDigest [sha256.Size]byte
 	haveLast   bool
 	index      []AuthEvent // ascending by Seq
@@ -164,7 +163,7 @@ func (r *ActivityReader) Page(limit int, beforeSeq uint64) (ActivityPage, error)
 	if start < 0 {
 		start = 0
 	}
-	page := ActivityPage{VerifiedThroughSeq: st.seq, Events: make([]AuthEvent, 0, end-start)}
+	page := ActivityPage{VerifiedThroughSeq: st.chain.seq, Events: make([]AuthEvent, 0, end-start)}
 	for i := end - 1; i >= start; i-- {
 		page.Events = append(page.Events, st.index[i])
 	}
@@ -217,7 +216,7 @@ func (r *ActivityReader) refreshLocked() error {
 	}
 	var lastLine []byte
 	var lastStart int64
-	good, seq, prev, err := scanChain(f, st.seq, st.prev, maxActivityLine, func(rec Record, line []byte, start int64) error {
+	good, cst, err := scanChain(f, st.chain, maxActivityLine, func(rec Record, line []byte, start int64) error {
 		lastLine, lastStart = line, st.off+start
 		if _, ok := r.match[rec.Event]; ok {
 			st.index = append(st.index, AuthEvent{Seq: rec.Seq, Time: rec.Time, Event: rec.Event, Actor: rec.User, Status: rec.Status})
@@ -236,7 +235,7 @@ func (r *ActivityReader) refreshLocked() error {
 		st.lastStart, st.lastDigest, st.haveLast = lastStart, sha256.Sum256(lastLine), true
 	}
 	st.off += good
-	st.seq, st.prev = seq, prev
+	st.chain = cst
 	r.st = st
 	return nil
 }

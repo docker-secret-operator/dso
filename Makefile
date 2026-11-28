@@ -25,7 +25,8 @@ webui-build:
 	./scripts/build-webui.sh
 
 test:
-	go test ./...
+	go test -tags dsotest ./...
+	go test -run SecretEnforced ./internal/...
 
 # Wrong-owner audit tests change file ownership, so they need root. Without root they SKIP (reported as
 # UNVERIFIED, never as passed). Run this target in a privileged CI job or on a disposable host:

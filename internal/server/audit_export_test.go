@@ -34,6 +34,7 @@ func TestAuditExport_DisabledIs503AndAnonymousIs401(t *testing.T) {
 
 func TestAuditExport_StreamsVerifiedChainAndRefusesTamper(t *testing.T) {
 	p := privateLedgerPath(t)
+	_ = audit.InitializeLedger(p) // explicit initialization (H2-C-R2)
 	d, err := audit.OpenDurable(p)
 	if err != nil {
 		t.Fatal(err)
@@ -81,6 +82,7 @@ func TestAuditStatus_ReportsSinkAndFailuresWithoutVerifying(t *testing.T) {
 		t.Fatalf("no sink: %v", m)
 	}
 	p := privateLedgerPath(t)
+	_ = audit.InitializeLedger(p) // explicit initialization (H2-C-R2)
 	d, err := audit.OpenDurable(p)
 	if err != nil {
 		t.Fatal(err)
@@ -132,6 +134,7 @@ func TestAuditVerify_OutcomesAndAuth(t *testing.T) {
 
 	// 3. When sink is enabled with valid chain -> verified
 	p := privateLedgerPath(t)
+	_ = audit.InitializeLedger(p) // explicit initialization (H2-C-R2)
 	d, err := audit.OpenDurable(p)
 	if err != nil {
 		t.Fatal(err)
