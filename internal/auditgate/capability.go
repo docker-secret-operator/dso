@@ -58,13 +58,22 @@ const (
 	CapAdministrativeMutation
 	CapLocalRecovery
 	CapAuditAcknowledgment
+	// CapVaultDisclosure and CapVaultMutation (H2-D.6) are local-vault secret acquisition and
+	// creation/modification; like CapSecretFetch they are new secret-material operations, absent outside the
+	// ready mode on the same basis as the rest of that family.
+	CapVaultDisclosure
+	CapVaultMutation
 	capEnd
 )
 
 // allowed is the whole policy: an allowlist per mode. Anything absent (including an unknown mode or
-// capability) is denied. Protective operations are absent outside the ready mode on purpose: their
-// authentication without a usable writer is not designed or verified yet (H2-D.5). Local recovery and
-// acknowledgment are offline root operations and are never granted by a running controller.
+// capability) is denied. New secret acquisition, disclosure, delivery and administrative mutation stay absent
+// outside the ready mode on purpose: that authentication without a usable writer is not designed or verified
+// (H2-D.5). The three genuinely protective capabilities (logout, session revocation, protective rollback --
+// which here only ever restores a known-good state or recognizes completion, never delivers a new secret) are
+// explicitly approved in Restricted and RecoveryRequired too, over the existing authenticated host-local IPC
+// peer-credential boundary (internal/agent/server.go's ipcMethodTiers): no new, unauthenticated surface.
+// Local recovery and acknowledgment are offline root operations and are never granted by a running controller.
 var allowed = map[Mode]map[Capability]bool{
 	ModeStarting: {CapHealthStatus: true},
 	ModeReadyFoundation: {
@@ -72,11 +81,18 @@ var allowed = map[Mode]map[Capability]bool{
 		CapSessionPublication: true, CapLogout: true, CapSessionRevocation: true, CapSecretFetch: true,
 		CapCachedSecretRelease: true, CapSecretInjection: true, CapNewRotation: true, CapScheduledRotation: true,
 		CapProtectiveRollback: true, CapAdministrativeMutation: true,
+		CapVaultDisclosure: true, CapVaultMutation: true,
 	},
-	ModeRestricted:       {CapHealthStatus: true, CapRecoveryStatus: true},
-	ModeRecoveryRequired: {CapHealthStatus: true, CapRecoveryStatus: true},
-	ModeShuttingDown:     {CapHealthStatus: true},
-	ModeStopped:          {},
+	ModeRestricted: {
+		CapHealthStatus: true, CapRecoveryStatus: true,
+		CapLogout: true, CapSessionRevocation: true, CapProtectiveRollback: true,
+	},
+	ModeRecoveryRequired: {
+		CapHealthStatus: true, CapRecoveryStatus: true,
+		CapLogout: true, CapSessionRevocation: true, CapProtectiveRollback: true,
+	},
+	ModeShuttingDown: {CapHealthStatus: true},
+	ModeStopped:      {},
 }
 
 // Permits is the pure policy lookup.

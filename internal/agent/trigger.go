@@ -303,6 +303,27 @@ func NewTriggerEngineWithDirs(cache *SecretCache, storeManager *providers.Secret
 	}, nil
 }
 
+// newRecoveryHandler builds the one AutomaticRecovery configuration this engine uses, whether it runs
+// automatically at startup (performAutomaticRecovery, every unresolved rotation) or on demand for one named
+// operation (AgentServer.InterruptOperation, H2-D.5 safe interruption and explicit protective rollback). Both
+// callers get the SAME conservative engine and the SAME safety conditions; this does not create a second
+// rollback implementation, it reuses the one that already exists.
+func (t *TriggerEngine) newRecoveryHandler() *AutomaticRecovery {
+	ar := NewAutomaticRecovery(t.DockerClient, t.Logger, t.StateTracker)
+	ar.Dispatcher = t.Dispatcher
+	ar.Routing = t.Routing
+	// N21: controlled automatic rollback (recovery_rollback.go); every safety
+	// condition must still be positively established per operation.
+	ar.AutomaticRollback = true
+	if t.ledger.enabled() {
+		ar.PreviousVersion = ledgerPreviousSource{lw: t.ledger}
+	}
+	if t.Config != nil {
+		ar.OwnerID = t.Config.Agent.OwnerID
+	}
+	return ar
+}
+
 // performAutomaticRecovery automatically recovers from agent crashes by cleaning up
 // orphaned containers and restoring the original containers to active state.
 //
@@ -320,18 +341,7 @@ func (t *TriggerEngine) performAutomaticRecovery() {
 	}
 
 	// Create a recovery handler
-	ar := NewAutomaticRecovery(t.DockerClient, t.Logger, t.StateTracker)
-	ar.Dispatcher = t.Dispatcher
-	ar.Routing = t.Routing
-	// N21: controlled automatic rollback (recovery_rollback.go); every safety
-	// condition must still be positively established per operation.
-	ar.AutomaticRollback = true
-	if t.ledger.enabled() {
-		ar.PreviousVersion = ledgerPreviousSource{lw: t.ledger}
-	}
-	if t.Config != nil {
-		ar.OwnerID = t.Config.Agent.OwnerID
-	}
+	ar := t.newRecoveryHandler()
 
 	// Validate state file integrity and cleanup stale state
 	ar.ValidateStateOnStartup(t.ctx)

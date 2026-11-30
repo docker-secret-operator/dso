@@ -131,6 +131,47 @@ func TestAuthActivity_RealLoginsAndRevocationsAppearAndAreRedacted(t *testing.T)
 	}
 }
 
+// TestEmergencyAccessRemoval_RevokesEveryoneIncludingTheCaller is H2-D.5: unlike revoke-others, the caller's
+// own session must not survive.
+func TestEmergencyAccessRemoval_RevokesEveryoneIncludingTheCaller(t *testing.T) {
+	s := newWebUIServer(t, policyTestToken)
+	installLedger(t)
+	c1 := login(t, s)
+	c2 := login(t, s)
+
+	w := do(s, http.MethodPost, "/api/sessions/emergency-revoke", map[string]string{"Origin": "http://example.com"}, c1)
+	if w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	var body struct {
+		Status  string `json:"status"`
+		Revoked int    `json:"revoked"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Status != "ok" || body.Revoked != 2 {
+		t.Fatalf("got %+v err=%v, want status=ok revoked=2", body, err)
+	}
+
+	// Both sessions, the caller's own included, must now be invalid.
+	for _, c := range []*http.Cookie{c1, c2} {
+		if sw := do(s, http.MethodGet, "/api/auth/session", nil, c); sw.Code != http.StatusUnauthorized {
+			t.Fatalf("session %s must be revoked, got %d", c.Value, sw.Code)
+		}
+	}
+
+	w2, m := activity(t, s, "?limit=10", login(t, s))
+	if w2.Code != http.StatusOK {
+		t.Fatalf("%d %s", w2.Code, w2.Body.String())
+	}
+	var names []string
+	for _, e := range m["events"].([]any) {
+		ev := e.(map[string]any)
+		names = append(names, ev["event"].(string)+":"+ev["status"].(string))
+	}
+	if !strings.Contains(strings.Join(names, ","), "emergency_access_removal:success") {
+		t.Fatalf("missing emergency_access_removal:success in %v", names)
+	}
+}
+
 func TestAuthActivity_ParameterValidation(t *testing.T) {
 	s := newWebUIServer(t, "")
 	installLedger(t)

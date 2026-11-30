@@ -133,11 +133,21 @@ func NewAgentCmd() *cobra.Command {
 			if testDurableAuditPath != nil {
 				auditPath = testDurableAuditPath()
 			}
-			closeAudit, aerr := startAgentAudit(logger, auditPath)
+			auditGate, closeAudit, aerr := startAgentAudit(logger, auditPath)
 			if aerr != nil {
 				return fail("durable audit ownership is required (agent.audit.durable=required)", aerr)
 			}
 			onFail = append(onFail, closeAudit)
+			// H2-E: bounded, non-sensitive audit-health metrics (dso_audit_*), read at scrape time.
+			observability.SetAuditHealthFunc(func() observability.AuditHealthSnapshot {
+				st := audit.CurrentDurableStatus()
+				return observability.AuditHealthSnapshot{
+					Healthy: st.Healthy, RecoveryRequired: st.RecoveryRequired, CriticalEligible: st.CriticalEligible,
+					LostEvents: st.LostEvents, UnknownEvents: st.UnknownEvents, RejectedEvents: st.RejectedEvents,
+					DroppedEvents: st.DroppedEvents, TelemetryDropped: st.TelemetryDropped,
+				}
+			})
+			onFail = append(onFail, func() { observability.SetAuditHealthFunc(nil) })
 
 			// Establish the runtime-directory security invariant (root:dso 0750,
 			// never a symlink) BEFORE anything is created in it: the trigger
@@ -247,7 +257,7 @@ func NewAgentCmd() *cobra.Command {
 			}
 
 			// 1. Start Unix Socket Server (Internal IPC)
-			agentServer, socketShutdown, err := agent.StartSocketServer(ctx, socketPath, cache, storeManager, logger, cfg)
+			agentServer, socketShutdown, err := agent.StartSocketServer(ctx, socketPath, cache, storeManager, logger, cfg, auditGate.Mode)
 			if err != nil {
 				return fail("failed to start agent socket server", err)
 			}
@@ -399,10 +409,12 @@ func startDurableAudit(logger *zap.Logger, path string) (func(), error) {
 }
 
 // startAgentAudit is the agent's one entry into durable audit. From here on this process admits no Critical
-// operation without an eligible writer, whether or not establishing one succeeds.
-func startAgentAudit(logger *zap.Logger, path string) (func(), error) {
+// operation without an eligible writer, whether or not establishing one succeeds. The returned controller is
+// nil only alongside a non-nil error; the caller wires its live Mode into the IPC server (H2-D.5 restricted
+// mode) once that server exists.
+func startAgentAudit(logger *zap.Logger, path string) (*auditgate.Controller, func(), error) {
 	audit.RequireDurable()
-	return startDurableAudit(logger, path)
+	return startAuditFoundation(logger, auditgate.Config{LedgerPath: path})
 }
 
 // beginAgentShutdown first stops admission and authorization, then cancels the agent context, so that every
@@ -425,10 +437,21 @@ func startAuditFoundation(logger *zap.Logger, cfg auditgate.Config) (*auditgate.
 		return nil, nil, err
 	}
 	mode := gate.Mode()
-	if mode != auditgate.ModeReadyFoundation && mode != auditgate.ModeRecoveryRequired {
-		// Restricted: the agent registers NO interface. There is no safe restricted surface yet, so it refuses to
-		// start, exactly as before; the mode and reason are the diagnostic.
-		reason := gate.Status().Reason
+	reason := gate.Status().Reason
+	// H2-D.5: ModeRestricted now starts too, but only for the two reasons where the ledger itself was safely
+	// opened and owned (ReasonRecorderFailed: sink opened, recorder construction failed; ReasonWriterNotEligible:
+	// sink and recorder both started, the writer just isn't Critical-eligible yet). Every other ModeRestricted
+	// reason (ReasonOwnershipConflict, ReasonNotInitialized, ReasonLedgerInvalid/Missing/Replaced/Truncated,
+	// ReasonUnsafePath, ReasonMarkerInvalid, ReasonUnrecoverable, ReasonOpenFailed) means Open() itself never
+	// produced a sink -- there is nothing safe to report status from, and in particular ReasonOwnershipConflict
+	// means a different process already owns this ledger, which must always refuse, restricted mode included.
+	//
+	// It registers the SAME IPC socket and peer-credential trust boundary as ModeReadyFoundation (no new,
+	// unauthenticated surface) -- the caller wires AgentServer.ModeFunc to gate.Mode so agentConn.authorize
+	// denies every capability auditgate.Permits(ModeRestricted, _) refuses (GetSecret, TriggerReconciliation),
+	// leaving only status and recovery inspection reachable.
+	restrictedIsSafeToServe := mode == auditgate.ModeRestricted && (reason == auditgate.ReasonRecorderFailed || reason == auditgate.ReasonWriterNotEligible)
+	if mode != auditgate.ModeReadyFoundation && mode != auditgate.ModeRecoveryRequired && !restrictedIsSafeToServe {
 		if err = gate.StartError(); err == nil {
 			err = fmt.Errorf("audit foundation unavailable: %s", reason)
 		}
@@ -447,9 +470,9 @@ func startAuditFoundation(logger *zap.Logger, cfg auditgate.Config) (*auditgate.
 		}
 		return nil, nil, err
 	}
-	if mode == auditgate.ModeRecoveryRequired {
-		logger.Warn("Durable audit has an unresolved incident: recovery is required. Existing handlers are NOT yet gated by this mode",
-			zap.String("reason", string(gate.Status().Reason)))
+	if mode == auditgate.ModeRecoveryRequired || mode == auditgate.ModeRestricted {
+		logger.Warn("Durable audit is not fully healthy: the agent starts in a restricted capacity (status and recovery inspection only) until this resolves",
+			zap.Stringer("mode", mode), zap.String("reason", string(gate.Status().Reason)))
 	}
 	audit.SetDurable(gate.Sink())
 	return gate, func() {

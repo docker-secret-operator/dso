@@ -70,9 +70,11 @@ func newGate(t *testing.T, cfg auditgate.Config) *auditgate.Controller {
 	return c
 }
 
+// CapLogout, CapSessionRevocation and CapProtectiveRollback are deliberately absent (H2-D.5: explicitly
+// approved protective capabilities, permitted in Restricted and RecoveryRequired -- see capability.go).
 var critical = []auditgate.Capability{auditgate.CapNewAuthentication, auditgate.CapSessionPublication, auditgate.CapSecretFetch,
 	auditgate.CapCachedSecretRelease, auditgate.CapSecretInjection, auditgate.CapNewRotation, auditgate.CapScheduledRotation,
-	auditgate.CapAdministrativeMutation, auditgate.CapLogout, auditgate.CapSessionRevocation, auditgate.CapProtectiveRollback,
+	auditgate.CapAdministrativeMutation,
 	auditgate.CapExistingSessionAuth, auditgate.CapLocalRecovery, auditgate.CapAuditAcknowledgment}
 
 func assertDenied(t *testing.T, c *auditgate.Controller) {

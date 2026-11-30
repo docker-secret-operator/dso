@@ -16,10 +16,12 @@ import (
 	"time"
 
 	"github.com/docker-secret-operator/dso/internal/audit"
+	"github.com/docker-secret-operator/dso/internal/auditgate"
 	"github.com/docker-secret-operator/dso/internal/providers"
 	"github.com/docker-secret-operator/dso/pkg/api"
 	"github.com/docker-secret-operator/dso/pkg/config"
 	"github.com/docker-secret-operator/dso/pkg/observability"
+	"github.com/docker-secret-operator/dso/pkg/vault"
 	"go.uber.org/zap"
 )
 
@@ -53,6 +55,29 @@ type AgentServer struct {
 	// exercise GetSecret/GetEvents; TriggerReconciliation and GetStatus
 	// degrade gracefully when it is.
 	Trigger *TriggerEngine
+
+	// ModeFunc reports the agent's current audit-foundation mode (H2-D.5 restricted mode). Nil (the default,
+	// including every test that does not set it) means "not gated": every method ipcMethodTiers admits is
+	// reachable, exactly as before this field existed. Set by the caller (see internal/cli/agent.go) once the
+	// audit foundation is started. This is deliberately a func, not a stored value: the mode changes at
+	// runtime (an incident clears, a writer degrades), and every call must see the current one.
+	ModeFunc func() auditgate.Mode
+}
+
+// ipcMethodCapability maps each IPC method to the auditgate.Capability it exercises, for the mode check in
+// agentConn.authorize. A method absent here (there is none today; every entry in ipcMethodTiers has a match,
+// enforced by TestAgentConn_EveryRPCMethodHasACapability) is treated as always denied when ModeFunc is set --
+// never as always permitted -- so adding a new IPC method without updating this map fails closed, not open.
+var ipcMethodCapability = map[string]auditgate.Capability{
+	"GetEvents":                 auditgate.CapRecoveryStatus,
+	"GetStatus":                 auditgate.CapHealthStatus,
+	"TriggerReconciliation":     auditgate.CapNewRotation,
+	"GetSecret":                 auditgate.CapSecretFetch,
+	"CheckProviderConnectivity": auditgate.CapAdministrativeMutation,
+	"InterruptOperation":        auditgate.CapProtectiveRollback,
+	"VaultGet":                  auditgate.CapVaultDisclosure,
+	"VaultSet":                  auditgate.CapVaultMutation,
+	"VaultList":                 auditgate.CapSecretFetch,
 }
 
 func (s *AgentServer) Emit(msg string) {
@@ -97,6 +122,121 @@ func (s *AgentServer) GetSecret(req *api.AgentRequest, resp *api.AgentResponse) 
 // configured secrets from their providers right now, rotating any whose
 // value actually changed. This backs `docker dso sync`, which previously
 // fabricated a success response without contacting the agent at all.
+// InterruptOperation is H2-D.5's safe operation interruption and explicit protective rollback, unified into
+// one action: it reuses the SAME conservative recovery engine performAutomaticRecovery already runs at
+// startup (newRecoveryHandler, recoverSingleRotation), applied on demand to one named operation. This is a
+// protective action (never gated by audit.Admit -- it must stay available during audit failure, per
+// ClassProtective) and it never acquires or delivers a new secret value; it only ever restores the original
+// or recognizes an already-complete state. An ambiguous or uncertain result is reported as unresolved, never
+// as a successful rollback.
+func (s *AgentServer) InterruptOperation(req *api.InterruptRequest, resp *api.InterruptResponse) error {
+	if s.Trigger == nil || s.Trigger.StateTracker == nil {
+		return fmt.Errorf("recovery engine not available on this agent")
+	}
+	before := s.Trigger.StateTracker.recordByID(req.RotationID)
+	if before == nil {
+		resp.Found = false
+		return nil
+	}
+	resp.Found = true
+	ar := s.Trigger.newRecoveryHandler()
+	ar.recoverSingleRotation(context.Background(), before)
+
+	after := s.Trigger.StateTracker.recordByID(req.RotationID)
+	if after == nil {
+		// Recognized as retired by a committed rotation and no longer tracked: a safe end state.
+		resp.Resolved = true
+		return nil
+	}
+	resp.Status, resp.OperationState = after.Status, after.OperationState
+	switch after.Status {
+	case "critical_error":
+		resp.Resolved = false
+		resp.Reason = after.OperationState
+	case "in_progress", "rollback_required":
+		// Unchanged: the engine stood down (an incomplete observation or a cancelled pass) rather than
+		// guess. Re-observed on the next pass; this attempt established nothing.
+		resp.Resolved = false
+		resp.Reason = "no safe end state was established; unchanged, retry or escalate to manual recovery"
+	default:
+		resp.Resolved = true
+	}
+	audit.Log(context.Background(), "operation_interrupt", "", "", "", req.RotationID,
+		map[bool]string{true: "resolved", false: "unresolved"}[resp.Resolved])
+	return nil
+}
+
+// VaultGet is H2-D.6's agent-mediated local vault disclosure: the bare CLI has no durable audit writer of its
+// own (see internal/cli/secret_denied.go), so this runs inside the agent, which does. Project fills
+// audit.ReleaseSecret's provider slot; Path is the secret. The vault is opened fresh per call (LoadDefault,
+// the same call the CLI used to make directly) -- no plaintext is cached here beyond this one response.
+func (s *AgentServer) VaultGet(req *api.VaultGetRequest, resp *api.VaultGetResponse) error {
+	v, err := vault.LoadDefault()
+	if err != nil {
+		resp.Error = err.Error()
+		return nil
+	}
+	err = audit.ReleaseSecret(context.Background(), "agent", req.Project, req.Path, func(context.Context) (string, error) {
+		sec, gerr := v.Get(req.Project, req.Path)
+		if gerr != nil {
+			return audit.SecretAcquisitionFailed, gerr
+		}
+		resp.Value, resp.Meta = sec.Value, sec.Meta
+		return audit.SecretDelivered, nil
+	})
+	if err != nil {
+		resp.Error = err.Error()
+	}
+	return nil
+}
+
+// VaultSet is H2-D.6's agent-mediated local vault creation/modification. It reuses audit.ReleaseSecret's
+// Critical-operation contract (durable per-operation authorization, outcome accounting) for the write
+// direction too, rather than adding a second authorization primitive for the opposite direction of the same
+// sensitive boundary (decrypting and persisting the vault file).
+func (s *AgentServer) VaultSet(req *api.VaultSetRequest, resp *api.VaultSetResponse) error {
+	v, err := vault.LoadDefault()
+	if err != nil {
+		resp.Error = err.Error()
+		return nil
+	}
+	err = audit.ReleaseSecret(context.Background(), "agent", req.Project, req.Path, func(context.Context) (string, error) {
+		if serr := v.Set(req.Project, req.Path, req.Value); serr != nil {
+			return audit.SecretDeliveryFailed, serr
+		}
+		return audit.SecretDelivered, nil
+	})
+	if err != nil {
+		resp.Error = err.Error()
+	}
+	return nil
+}
+
+// VaultList is H2-D.6's agent-mediated vault metadata inspection: it discloses secret NAMES only, never a
+// value, so it is gated by the coarser secret-fetch admission check TriggerReconciliation also uses, not a
+// per-secret Release authorization. The vault storage format decrypts the whole project blob to list its keys
+// (pkg/vault has no per-secret encryption) -- a documented architectural limitation, not something this
+// change introduces or can resolve by itself; no value from that decryption ever leaves this function.
+func (s *AgentServer) VaultList(req *api.VaultListRequest, resp *api.VaultListResponse) error {
+	if err := audit.Admit(audit.AdmitSecretFetch); err != nil {
+		resp.Error = err.Error()
+		return nil
+	}
+	v, err := vault.LoadDefault()
+	if err != nil {
+		resp.Error = err.Error()
+		return nil
+	}
+	paths, err := v.List(req.Project)
+	if err != nil {
+		resp.Error = err.Error()
+		return nil
+	}
+	resp.Paths = paths
+	audit.Log(context.Background(), "vault_list", "agent", req.Project, "", "", "success")
+	return nil
+}
+
 func (s *AgentServer) TriggerReconciliation(req *api.ReconcileRequest, resp *api.ReconcileResponse) error {
 	if s.Trigger == nil {
 		return fmt.Errorf("trigger engine not available on this agent")
@@ -474,6 +614,14 @@ var ipcMethodTiers = map[string]ipcTier{
 	// Loads a provider of caller-chosen type and endpoint inside the root
 	// agent, so only callers who are already root may use it.
 	"CheckProviderConnectivity": tierPrivileged,
+	// H2-D.5: protective, root-only -- this can restore an original container or recognize completion, so it
+	// gets the same trust level as the other privileged-only method, not the restricted tier.
+	"InterruptOperation": tierPrivileged,
+	// H2-D.6: local vault operations. Disclosure and creation/modification are privileged (same boundary as
+	// CheckProviderConnectivity/InterruptOperation); metadata listing is restricted, matching GetSecret.
+	"VaultGet":  tierPrivileged,
+	"VaultSet":  tierPrivileged,
+	"VaultList": tierRestricted,
 }
 
 // peerTier classifies an already-authenticated peer.
@@ -500,21 +648,35 @@ type agentConn struct {
 	tier      ipcTier
 }
 
-// authorize enforces ipcMethodTiers for one call.
+// authorize enforces ipcMethodTiers for one call, then, when the agent's ModeFunc is wired, the current
+// auditgate mode on top (H2-D.5): a peer tier that would otherwise qualify is still denied a method the
+// current mode does not permit (e.g. GetSecret in ModeRestricted). The reverse never happens: a mode
+// permission never substitutes for the peer-tier check above it.
 func (c *agentConn) authorize(method string) error {
 	auditCtx, producingDone := audit.Producing(context.Background())
 	defer producingDone()
 	required, ok := ipcMethodTiers[method]
-	if ok && required != tierNone && c.tier >= required {
+	if !ok || required == tierNone || c.tier < required {
+		c.srv.Logger.Warn("Denied IPC method call",
+			zap.String("method", method),
+			zap.String("user", c.auditUser),
+			zap.Stringer("peer_tier", c.tier),
+			zap.Stringer("required_tier", required))
+		audit.Log(auditCtx, "ipc_call", c.auditUser, "", method, "", "denied")
+		return fmt.Errorf("%w: %s requires %s access", errIPCPermissionDenied, method, required)
+	}
+	if c.srv.ModeFunc == nil {
 		return nil
 	}
-	c.srv.Logger.Warn("Denied IPC method call",
-		zap.String("method", method),
-		zap.String("user", c.auditUser),
-		zap.Stringer("peer_tier", c.tier),
-		zap.Stringer("required_tier", required))
-	audit.Log(auditCtx, "ipc_call", c.auditUser, "", method, "", "denied")
-	return fmt.Errorf("%w: %s requires %s access", errIPCPermissionDenied, method, required)
+	mode := c.srv.ModeFunc()
+	wantCap, capOK := ipcMethodCapability[method]
+	if !capOK || !auditgate.Permits(mode, wantCap) {
+		c.srv.Logger.Warn("Denied IPC method call: not permitted in the agent's current mode",
+			zap.String("method", method), zap.String("user", c.auditUser), zap.Stringer("mode", mode))
+		audit.Log(auditCtx, "ipc_call", c.auditUser, "", method, "", "denied")
+		return fmt.Errorf("%w: %s is not permitted while the agent is in %s mode", errIPCPermissionDenied, method, mode)
+	}
+	return nil
 }
 
 func (c *agentConn) GetEvents(req *api.AgentRequest, resp *api.AgentResponse) error {
@@ -539,6 +701,38 @@ func (c *agentConn) TriggerReconciliation(req *api.ReconcileRequest, resp *api.R
 		return err
 	}
 	return c.srv.TriggerReconciliation(req, resp)
+}
+
+func (c *agentConn) InterruptOperation(req *api.InterruptRequest, resp *api.InterruptResponse) error {
+	defer audit.TrackProducer()()
+	if err := c.authorize("InterruptOperation"); err != nil {
+		return err
+	}
+	return c.srv.InterruptOperation(req, resp)
+}
+
+func (c *agentConn) VaultGet(req *api.VaultGetRequest, resp *api.VaultGetResponse) error {
+	defer audit.TrackProducer()()
+	if err := c.authorize("VaultGet"); err != nil {
+		return err
+	}
+	return c.srv.VaultGet(req, resp)
+}
+
+func (c *agentConn) VaultSet(req *api.VaultSetRequest, resp *api.VaultSetResponse) error {
+	defer audit.TrackProducer()()
+	if err := c.authorize("VaultSet"); err != nil {
+		return err
+	}
+	return c.srv.VaultSet(req, resp)
+}
+
+func (c *agentConn) VaultList(req *api.VaultListRequest, resp *api.VaultListResponse) error {
+	defer audit.TrackProducer()()
+	if err := c.authorize("VaultList"); err != nil {
+		return err
+	}
+	return c.srv.VaultList(req, resp)
 }
 
 func (c *agentConn) GetSecret(req *api.AgentRequest, resp *api.AgentResponse) error {
@@ -571,12 +765,17 @@ func (c *agentConn) CheckProviderConnectivity(req *api.ProviderCheckRequest, res
 // audit log before the connection is served. AUDIT-1: the resolved identity is
 // also attributed to every audit_event this connection's GetSecret calls emit
 // (see agentConn above), rather than a fixed placeholder.
-func StartSocketServer(ctx context.Context, socketPath string, cache *SecretCache, store *providers.SecretStoreManager, logger *zap.Logger, cfg *config.Config) (*AgentServer, func(), error) {
+// modeFunc (H2-D.5) is installed on the server BEFORE the listener is created below, closing the startup race
+// where a connection could otherwise be accepted and dispatched while the mode policy was not yet wired: nil
+// is accepted (preserves ModeFunc's documented "not gated" meaning for callers, mainly tests, that pass it),
+// but the production caller must pass a real func so no live agent ever starts ungated by omission.
+func StartSocketServer(ctx context.Context, socketPath string, cache *SecretCache, store *providers.SecretStoreManager, logger *zap.Logger, cfg *config.Config, modeFunc func() auditgate.Mode) (*AgentServer, func(), error) {
 	server := &AgentServer{
-		Cache:  cache,
-		Store:  store,
-		Logger: logger,
-		Config: cfg,
+		Cache:    cache,
+		Store:    store,
+		Logger:   logger,
+		Config:   cfg,
+		ModeFunc: modeFunc,
 	}
 
 	if err := prepareSocketPath(socketPath, 0750); err != nil {
@@ -818,6 +1017,43 @@ func (s *AgentServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// driverPeerCheckedListener is H2-D.6's authentication boundary for the Docker V2 Secret Driver socket: every
+// connection is verified, before any HTTP request on it is processed, against the SAME peerAuthorized policy
+// the main IPC socket uses with no dso-group case (root, or this agent process's own UID -- the only
+// legitimate caller, dockerd, runs as root). A platform without peer credentials falls back to the
+// pre-existing 0600 filesystem-permission guard alone, exactly like the main socket's own fallback.
+type driverPeerCheckedListener struct {
+	net.Listener
+	selfUID int
+	logger  *zap.Logger
+}
+
+func (l *driverPeerCheckedListener) Accept() (net.Conn, error) {
+	for {
+		conn, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		peer, perr := readPeerIdentity(conn)
+		switch {
+		case errors.Is(perr, errPeerCredUnsupported):
+			l.logger.Warn("Driver socket: peer credential check unsupported on this platform; relying on socket file permissions")
+			return conn, nil
+		case perr != nil:
+			l.logger.Warn("Rejecting driver socket connection: cannot read peer credentials", zap.Error(perr))
+			_ = conn.Close()
+			continue
+		case !peerAuthorized(peer, l.selfUID, -1):
+			l.logger.Warn("Rejecting unauthorized driver socket connection",
+				zap.Int32("peer_pid", peer.pid), zap.Uint32("peer_uid", peer.uid))
+			_ = conn.Close()
+			continue
+		default:
+			return conn, nil
+		}
+	}
+}
+
 // StartDriverServer starts the Docker V2 Secret Driver HTTP server on a Unix
 // socket.
 //
@@ -850,6 +1086,14 @@ func StartDriverServer(ctx context.Context, socketPath string, cache *SecretCach
 	if err != nil {
 		return nil, fmt.Errorf("failed to listen on driver socket %s: %w", socketPath, err)
 	}
+	// H2-D.6: the 0600 file permission below restricts which UID can even open the socket, but ServeHTTP
+	// itself called GetSecret directly with no further identity check -- an unauthenticated generic
+	// secret-fetch surface for any process sharing that UID. Wrap the listener with the SAME peer-credential
+	// check the main IPC socket uses (root or this process's own UID; no dso-group case, since the only
+	// legitimate caller is dockerd, which runs as root): every accepted connection is now verified before a
+	// single byte of HTTP is processed, on Linux. On a platform without peer credentials this falls back to
+	// the pre-existing filesystem-permission guard, exactly as the main socket does.
+	listener = &driverPeerCheckedListener{Listener: listener, selfUID: os.Getuid(), logger: logger}
 
 	// CRITICAL: Socket permissions MUST be restrictive (0600).
 	// If chmod fails, the socket may be world-readable, exposing secrets.

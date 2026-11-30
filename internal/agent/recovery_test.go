@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/docker-secret-operator/dso/pkg/api"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/client"
 	"go.uber.org/zap"
@@ -65,6 +66,39 @@ func TestRecoverFromCrash_NoPendingRotations(t *testing.T) {
 
 	if err := ar.RecoverFromCrash(context.Background()); err != nil {
 		t.Fatalf("expected nil error on empty pending rotations, got %v", err)
+	}
+}
+
+// TestInterruptOperation_UnknownRotationIDIsFoundFalse is H2-D.5's wiring test: AgentServer.InterruptOperation
+// must report Found=false, not an error, for a rotation id the state tracker has no record of -- the same
+// "nothing to act on" case recoverSingleRotation itself is never asked to handle. The deeper safety logic
+// (observe-before-mutate, escalation, no replay of an uncertain action) is recoverSingleRotation's own and is
+// already covered by the recovery_* test files; this test only proves InterruptOperation's wrapper is wired
+// correctly, not that logic over again.
+func TestInterruptOperation_UnknownRotationIDIsFoundFalse(t *testing.T) {
+	logger := zaptest.NewLogger(t)
+	st, err := NewStateTracker(t.TempDir(), logger)
+	if err != nil {
+		t.Fatalf("NewStateTracker: %v", err)
+	}
+	s := &AgentServer{Logger: logger, Trigger: &TriggerEngine{StateTracker: st, Logger: logger}}
+
+	var resp api.InterruptResponse
+	if err := s.InterruptOperation(&api.InterruptRequest{RotationID: "rot-does-not-exist"}, &resp); err != nil {
+		t.Fatalf("InterruptOperation: %v", err)
+	}
+	if resp.Found {
+		t.Fatalf("got Found=true for an unknown rotation id, want false: %+v", resp)
+	}
+}
+
+// TestInterruptOperation_NoTriggerEngineIsAnError is the fail-closed case: without a trigger engine there is
+// no recovery handler to reuse, so the request must fail rather than silently report "not found".
+func TestInterruptOperation_NoTriggerEngineIsAnError(t *testing.T) {
+	s := &AgentServer{Logger: zaptest.NewLogger(t)}
+	var resp api.InterruptResponse
+	if err := s.InterruptOperation(&api.InterruptRequest{RotationID: "rot-anything"}, &resp); err == nil {
+		t.Fatal("expected an error with no trigger engine wired")
 	}
 }
 

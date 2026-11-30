@@ -254,7 +254,9 @@ func TestH2DR1_AuditCallSitesAreKnown(t *testing.T) {
 		}
 		return err
 	}))
-	want := map[string]int{"agent/server.go": 9, "server/rest.go": 6, "watcher/controller.go": 7, "watcher/signal_rotation.go": 2}
+	// agent/server.go: +3 for VaultGet/VaultSet/VaultList (H2-D.6) and InterruptOperation (H2-D.5).
+	// server/rest.go: +1 for handleEmergencyAccessRemoval (H2-D.5). Both reviewed in this session.
+	want := map[string]int{"agent/server.go": 12, "server/rest.go": 7, "watcher/controller.go": 7, "watcher/signal_rotation.go": 2}
 	var lines []string
 	for f, n := range got {
 		lines = append(lines, f+"="+strconv.Itoa(n))

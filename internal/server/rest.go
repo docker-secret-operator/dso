@@ -352,6 +352,8 @@ func (s *RESTServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleSessionRevoke(w, r)
 	case r.URL.Path == "/api/sessions/revoke-others" && r.Method == "POST":
 		s.handleSessionsRevokeOthers(w, r)
+	case r.URL.Path == "/api/sessions/emergency-revoke" && r.Method == "POST":
+		s.handleEmergencyAccessRemoval(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/sessions"):
 		s.handleSessionsList(w, r)
 	case r.URL.Path == "/api/integrations/notifications/test" && r.Method == http.MethodPost:
@@ -385,7 +387,7 @@ func methodNotAllowed(r *http.Request) (string, bool) {
 	case p == "/api/events/ws":
 		return "GET", r.Method != http.MethodGet
 	case p == webhookPath, p == "/api/sessions/revoke-others", p == "/api/sessions/revoke",
-		p == "/api/integrations/notifications/test":
+		p == "/api/sessions/emergency-revoke", p == "/api/integrations/notifications/test":
 		// POST-only action; a safe-method request keeps its historical
 		// fall-through to the parent list route, anything else is rejected.
 		if r.Method == http.MethodPost || isRead {
@@ -1329,6 +1331,29 @@ func (s *RESTServer) handleSessionsRevokeOthers(w http.ResponseWriter, r *http.R
 	}
 }
 
+// handleEmergencyAccessRemoval (H2-D.5) revokes every session for the operator identity, the caller's own
+// current session included -- unlike handleSessionsRevokeOthers, there is no survivor. It is a protective
+// action: the revocation runs first, unconditionally, and the audit record is a best-effort report of what
+// already happened, never a precondition for it (ClassProtective; see internal/audit/classify.go).
+func (s *RESTServer) handleEmergencyAccessRemoval(w http.ResponseWriter, r *http.Request) {
+	if s.WebUIAuth == nil {
+		http.Error(w, "WebUI is disabled", http.StatusNotFound)
+		return
+	}
+	actor := s.actorFromContext(r).Name
+	removed := s.WebUIAuth.LogoutOthers("") // no token in the session map can equal "": every session is removed
+	observability.RESTSessionsRevokedTotal.Add(float64(removed))
+	audit.Log(r.Context(), auditEmergencyAccessRemovalEvent, actor, "", "", "", "success")
+	http.SetCookie(w, s.WebUIAuth.ExpiredCookie()) // the caller's own session is gone too
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":  "ok",
+		"revoked": removed,
+	}); err != nil {
+		s.Logger.Error("Failed to encode emergency-revoke response", zap.Error(err))
+	}
+}
+
 // integrationView is the wire shape for one entry in GET /api/integrations.
 // Never includes credentials -- webhook auth tokens and provider secrets are
 // deliberately omitted, only "configured" booleans are exposed.
@@ -2000,7 +2025,7 @@ func (s *RESTServer) handleAuthPolicy(w http.ResponseWriter, r *http.Request) {
 
 // authActivityEvents are the ledger events the Access page's activity list shows.
 // Authorization records (auth_authorization) are deliberately NOT listed: they are permissions, not logins.
-var authActivityEvents = []string{auditAuthLoginEvent, audit.OutcomeEvent, auditAuthLogoutEvent, auditSessionRevokeEvent, auditSessionsRevokeEvent}
+var authActivityEvents = []string{auditAuthLoginEvent, audit.OutcomeEvent, auditAuthLogoutEvent, auditSessionRevokeEvent, auditSessionsRevokeEvent, auditEmergencyAccessRemovalEvent}
 
 // presentAuthActivity shows a committed session outcome as the completed login it is, in the shape the page
 // already understands, and a later response failure (the session was revoked) with its own status. Every other

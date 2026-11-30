@@ -229,3 +229,53 @@ func TestAuditExport_OutputFileIs0600AndNeverOverwritten(t *testing.T) {
 		t.Fatal("failed export created an output file")
 	}
 }
+
+func runAuditCmd(t *testing.T, args ...string) (string, int) {
+	t.Helper()
+	cmd := NewAuditCmd()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	cmd.SetArgs(args)
+	err := cmd.Execute()
+	code := 0
+	if err != nil {
+		code = exitCodeFor(err)
+	}
+	return out.String(), code
+}
+
+func TestAuditIncident_NoOpenIncidentOnAVerifiedFile(t *testing.T) {
+	out, code := runAuditCmd(t, "incident", "--file", writeAudit(t, 2))
+	if code != 0 || !strings.Contains(out, "No open incident") {
+		t.Fatalf("code=%d out=%q", code, out)
+	}
+}
+
+func TestAuditIncident_MissingFileReportsNoneRatherThanErroring(t *testing.T) {
+	// A ledger that was never initialized has no marker: nothing to inspect, not a failure (unlike verify/export,
+	// which require an existing, readable ledger file).
+	out, code := runAuditCmd(t, "incident", "--file", filepath.Join(t.TempDir(), "never-initialized"))
+	if code != 0 || !strings.Contains(out, "No open incident") {
+		t.Fatalf("code=%d out=%q", code, out)
+	}
+}
+
+func TestAuditAck_RequiresExactlyTwoArgs(t *testing.T) {
+	if _, code := runAuditCmd(t, "ack", "onlyone"); code == 0 {
+		t.Fatal("ack with one argument must fail")
+	}
+	if _, code := runAuditCmd(t, "ack", "a", "b", "c"); code == 0 {
+		t.Fatal("ack with three arguments must fail")
+	}
+}
+
+func TestAuditAck_RejectsMalformedIncidentOrLifecycleID(t *testing.T) {
+	p := writeAudit(t, 1)
+	// Malformed (not 32 lowercase hex) args: AcknowledgeIncident's own validation refuses them
+	// (ErrBadIncidentID), exercised here through the CLI wiring rather than re-testing the library itself.
+	if _, code := runAuditCmd(t, "ack", "--file", p, "not-32-hex", "also-not-32-hex"); code == 0 {
+		t.Fatalf("malformed ids must be refused, code=%d", code)
+	}
+}

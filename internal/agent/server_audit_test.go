@@ -166,7 +166,7 @@ func TestStartSocketServer_AuditLogsRealPeerIdentity(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	_, shutdown, err := StartSocketServer(ctx, socketPath, cache, store, zap.NewNop(), cfg)
+	_, shutdown, err := StartSocketServer(ctx, socketPath, cache, store, zap.NewNop(), cfg, nil)
 	if err != nil {
 		t.Fatalf("StartSocketServer failed: %v", err)
 	}

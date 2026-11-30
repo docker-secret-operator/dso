@@ -1063,11 +1063,12 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 			}
 		}
 
-		// Signal, rolling and the restart of a standalone container have destination-bound delivery paths. The others
-		// create containers or environments that no authorization names yet.
+		// Signal, rolling and restart (standalone or Compose) have destination-bound delivery paths. OD-D34: Compose
+		// is bound through the same per-secret/per-destination authorization as standalone restart, scoped to this
+		// project's leader container and the secrets it declares -- not an unscoped project-wide grant.
 		if activeStrategy != "signal" && activeStrategy != "none" {
 			var denied error
-			if (activeStrategy == "restart" && target.ComposePath == "") || activeStrategy == "rolling" {
+			if activeStrategy == "restart" || activeStrategy == "rolling" {
 				denied = replacementAuthorized(ctx, target, inspect)
 			} else {
 				denied = audit.RequireSecret(ctx, "", "")

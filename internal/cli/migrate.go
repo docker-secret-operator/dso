@@ -8,9 +8,12 @@ import (
 	"os"
 	"strings"
 
+	"github.com/docker-secret-operator/dso/internal/agent"
+	"github.com/docker-secret-operator/dso/internal/auditgate"
 	"github.com/docker-secret-operator/dso/pkg/config"
 	"github.com/docker-secret-operator/dso/pkg/vault"
 	"github.com/spf13/cobra"
+	"go.uber.org/zap"
 )
 
 const migratedComposeFilename = "docker-compose.dso.yml"
@@ -96,6 +99,21 @@ func runMigrate(opts migrateOptions) error {
 	if _, err := config.IsSafePath("", composePath); err != nil {
 		return fmt.Errorf("invalid compose file path: %w", err)
 	}
+
+	// H2-D.6: migrate is a one-shot local tool with no separate agent to dial, so it establishes its own
+	// durable audit writer before touching the vault, exactly like dso up's LOCAL mode (same ledger path; a
+	// running dso-agent correctly makes this refuse with an ownership conflict rather than risk two writers).
+	// This runs after the plain filesystem checks above so a missing .env/compose file is still reported as
+	// that specific error, not masked by the audit gate.
+	auditPath := agent.DurableAuditPath()
+	if testDurableAuditPath != nil {
+		auditPath = testDurableAuditPath()
+	}
+	_, auditTeardown, aerr := startAuditFoundation(zap.NewNop(), auditgate.Config{LedgerPath: auditPath})
+	if aerr != nil {
+		return fmt.Errorf("durable audit ownership is required for vault migration: %w", aerr)
+	}
+	defer auditTeardown()
 
 	project := opts.projectFlag
 	if project == "" {

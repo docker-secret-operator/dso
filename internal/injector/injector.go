@@ -166,6 +166,44 @@ func (ac *AgentClient) CheckProviderConnectivity(req *api.ProviderCheckRequest) 
 	return &resp, nil
 }
 
+// InterruptOperation asks the running agent to safely interrupt one named rotation (H2-D.5: safe operation
+// interruption and explicit protective rollback, unified). See api.InterruptRequest/InterruptResponse.
+func (ac *AgentClient) InterruptOperation(rotationID string) (*api.InterruptResponse, error) {
+	req := &api.InterruptRequest{RotationID: rotationID}
+	var resp api.InterruptResponse
+	if err := ac.client.Call("Agent.InterruptOperation", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// VaultGet asks the running agent to decrypt and disclose one vault secret (H2-D.6).
+func (ac *AgentClient) VaultGet(project, path string) (*api.VaultGetResponse, error) {
+	var resp api.VaultGetResponse
+	if err := ac.client.Call("Agent.VaultGet", &api.VaultGetRequest{Project: project, Path: path}, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// VaultSet asks the running agent to create or overwrite one vault secret's value (H2-D.6).
+func (ac *AgentClient) VaultSet(project, path, value string) (*api.VaultSetResponse, error) {
+	var resp api.VaultSetResponse
+	if err := ac.client.Call("Agent.VaultSet", &api.VaultSetRequest{Project: project, Path: path, Value: value}, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// VaultList asks the running agent for one project's secret names, without disclosing any value (H2-D.6).
+func (ac *AgentClient) VaultList(project string) (*api.VaultListResponse, error) {
+	var resp api.VaultListResponse
+	if err := ac.client.Call("Agent.VaultList", &api.VaultListRequest{Project: project}, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
 // Close closes the RPC connection and releases resources
 func (ac *AgentClient) Close() error {
 	if ac.client != nil {

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/docker-secret-operator/dso/internal/auditgate"
 	"github.com/docker-secret-operator/dso/internal/providers"
 	"github.com/docker-secret-operator/dso/pkg/api"
 	"github.com/docker-secret-operator/dso/pkg/config"
@@ -214,6 +215,56 @@ func TestAgentConn_MethodTiers(t *testing.T) {
 	}
 }
 
+// TestAgentConn_RestrictedModeDeniesCriticalMethodsEvenToAPrivilegedPeer is H2-D.5: a peer tier that would
+// otherwise qualify (root/privileged) is still denied a method the agent's current auditgate mode does not
+// permit. It must also confirm the reverse never happens: a restricted-tier peer is still denied a
+// privileged-only method by the tier check alone, before the mode is even consulted.
+func TestAgentConn_RestrictedModeDeniesCriticalMethodsEvenToAPrivilegedPeer(t *testing.T) {
+	s, _ := newAuthzTestServer(t)
+	s.Trigger = nil
+	s.ModeFunc = func() auditgate.Mode { return auditgate.ModeRestricted }
+
+	privileged := &agentConn{srv: s, auditUser: "root", tier: tierPrivileged}
+	restrictedTier := &agentConn{srv: s, auditUser: "dso-member", tier: tierRestricted}
+
+	// Status and recovery inspection stay reachable in restricted mode.
+	if err := privileged.GetStatus(&api.StatusRequest{}, &api.StatusResponse{}); err != nil {
+		t.Fatalf("GetStatus must stay available in restricted mode: %v", err)
+	}
+	if err := privileged.GetEvents(&api.AgentRequest{}, &api.AgentResponse{}); err != nil {
+		t.Fatalf("GetEvents must stay available in restricted mode: %v", err)
+	}
+
+	// Secret fetch and reconciliation are Critical: denied in restricted mode even for a privileged peer.
+	if err := privileged.GetSecret(&api.AgentRequest{Provider: "files", Secret: "allowed"}, &api.AgentResponse{}); !errors.Is(err, errIPCPermissionDenied) {
+		t.Fatalf("GetSecret must be denied in restricted mode, got %v", err)
+	}
+	if err := privileged.TriggerReconciliation(&api.ReconcileRequest{}, &api.ReconcileResponse{}); !errors.Is(err, errIPCPermissionDenied) {
+		t.Fatalf("TriggerReconciliation must be denied in restricted mode, got %v", err)
+	}
+
+	// The peer-tier check still runs first: a restricted-tier peer is denied CheckProviderConnectivity
+	// (tierPrivileged-only) before the mode is even consulted.
+	if err := restrictedTier.CheckProviderConnectivity(&api.ProviderCheckRequest{ProviderName: "probe", Type: "env"}, &api.ProviderCheckResponse{}); !errors.Is(err, errIPCPermissionDenied) {
+		t.Fatalf("restricted-tier peer must still be denied by the tier check alone, got %v", err)
+	}
+}
+
+// TestAgentConn_NilModeFuncPreservesPriorBehavior is the compatibility guarantee: an AgentServer that never
+// sets ModeFunc (every pre-H2-D.5 construction path, and every other test in this file) is ungated exactly as
+// before this field existed.
+func TestAgentConn_NilModeFuncPreservesPriorBehavior(t *testing.T) {
+	s, _ := newAuthzTestServer(t)
+	s.Trigger = nil
+	if s.ModeFunc != nil {
+		t.Fatal("newAuthzTestServer must not set ModeFunc")
+	}
+	privileged := &agentConn{srv: s, auditUser: "root", tier: tierPrivileged}
+	if err := privileged.GetSecret(&api.AgentRequest{Provider: "files", Secret: "allowed"}, &api.AgentResponse{}); err != nil {
+		t.Fatalf("GetSecret with no ModeFunc must behave as before: %v", err)
+	}
+}
+
 // Default deny for the IPC surface: every method net/rpc would register on
 // agentConn must appear in ipcMethodTiers (and vice versa), so adding a method
 // without classifying it fails here instead of silently exposing it.
@@ -253,7 +304,7 @@ func TestStartSocketServer_DeniesCallerSuppliedProvider(t *testing.T) {
 	s, _ := newAuthzTestServer(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, shutdown, err := StartSocketServer(ctx, socketPath, s.Cache, s.Store, zap.NewNop(), s.Config)
+	_, shutdown, err := StartSocketServer(ctx, socketPath, s.Cache, s.Store, zap.NewNop(), s.Config, nil)
 	if err != nil {
 		t.Fatalf("StartSocketServer: %v", err)
 	}

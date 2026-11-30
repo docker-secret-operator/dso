@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/docker-secret-operator/dso/internal/injector"
 	"github.com/docker-secret-operator/dso/internal/recoveryview"
 	"github.com/spf13/cobra"
 )
@@ -53,14 +55,78 @@ Exit status:
 func NewRecoveryCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "recovery",
-		Short: "Inspect unresolved rotation recovery records (read-only)",
-		Long: `Inspect the agent's rotation journal (<state-dir>/rotations.json) read-only.
+		Short: "Inspect unresolved rotation recovery records, and safely interrupt one",
+		Long: `'list' and 'explain' inspect the agent's rotation journal (<state-dir>/rotations.json)
+read-only; they change nothing and need no running agent.
 
-There is no operator override: a critical_error record is released only by the
-agent's automatic, verified recovery at start-up (or when a later verified
-rotation supersedes it). These commands explain state; they change nothing.` + recoveryExitHelp,
+'interrupt' is different (H2-D.5): it asks the RUNNING agent to apply its own
+conservative recovery engine -- the same one that runs automatically at
+start-up -- to one named operation right now, instead of waiting for the next
+restart. It is root-only, protective (it only ever restores the original or
+recognizes an already-complete state; it never delivers a new secret), and an
+ambiguous result is reported as unresolved, never as a successful rollback.` + recoveryExitHelp,
 	}
-	cmd.AddCommand(newRecoveryListCmd(), newRecoveryExplainCmd())
+	cmd.AddCommand(newRecoveryListCmd(), newRecoveryExplainCmd(), newRecoveryInterruptCmd())
+	return cmd
+}
+
+// newRecoveryInterruptCmd is 'dso recovery interrupt <rotation-id>' (H2-D.5: safe operation interruption and
+// explicit protective rollback, unified -- see api.InterruptRequest's doc comment for why these are one
+// action, not two). Unlike list/explain, this dials the live agent: it reuses performAutomaticRecovery's own
+// engine (internal/agent/trigger.go's newRecoveryHandler + recoverSingleRotation) rather than a second
+// implementation, so reconciling results with 'dso recovery explain <id>' reflects the SAME logic.
+func newRecoveryInterruptCmd() *cobra.Command {
+	var socket string
+	cmd := &cobra.Command{
+		Use:   "interrupt <rotation-id>",
+		Short: "Ask the running agent to safely interrupt one rotation (root-only, protective)",
+		Args:  cobra.ExactArgs(1),
+		Long: `Asks the running agent to apply its conservative recovery engine to the named
+operation (the rotation_id or journal_key shown by 'dso recovery list') right
+now. The engine decides what is safe: it may restore the original container,
+recognize the operation as already complete, or -- when ownership, journal
+provenance or live routing cannot be positively established -- leave the
+record unchanged and report it unresolved. This command never reports an
+unresolved outcome as a successful rollback.
+
+Exit status:
+  0   resolved: a safe end state was established (or the record was already
+      gone, retired by a later committed rotation)
+  1   usage error, or the command could not reach the agent
+  22  found, but unresolved: unchanged, retry later or use manual recovery`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			rotationID := args[0]
+			if !recoveryIDPattern.MatchString(rotationID) {
+				return errors.New("invalid rotation id: use the rotation_id or journal_key shown by 'dso recovery list'")
+			}
+			socketPath := socket
+			if custom := os.Getenv("DSO_SOCKET_PATH"); custom != "" {
+				socketPath = custom
+			}
+			client, err := injector.NewAgentClient(socketPath)
+			if err != nil {
+				return fmt.Errorf("agent not available: %w\n\nEnsure 'docker dso up' or 'dso-agent' is running", err)
+			}
+			defer func() { _ = client.Close() }()
+
+			resp, err := client.InterruptOperation(rotationID)
+			if err != nil {
+				return fmt.Errorf("interrupt request failed: %w", err)
+			}
+			out := cmd.OutOrStdout()
+			if !resp.Found {
+				_, _ = fmt.Fprintf(out, "No record found for %q.\n", rotationID)
+				return &exitCodeError{exitRecoveryNotFound, fmt.Errorf("no such record: %s", rotationID)}
+			}
+			if resp.Resolved {
+				_, _ = fmt.Fprintf(out, "Resolved. status=%s operation_state=%s\n", resp.Status, resp.OperationState)
+				return nil
+			}
+			_, _ = fmt.Fprintf(out, "Unresolved: %s (status=%s operation_state=%s)\n", resp.Reason, resp.Status, resp.OperationState)
+			return &exitCodeError{exitRecoveryBlocked, fmt.Errorf("unresolved: %s", resp.Reason)}
+		},
+	}
+	cmd.Flags().StringVar(&socket, "agent-socket", "/run/dso/dso.sock", "Agent socket path")
 	return cmd
 }
 

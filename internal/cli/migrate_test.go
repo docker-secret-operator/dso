@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/docker-secret-operator/dso/internal/audit"
 )
 
 // copyFixture copies a testdata/migrate/<name> fixture directory's files
@@ -55,6 +57,19 @@ func setupIsolatedProject(t *testing.T, fixture string) (dir string) {
 	copyFixture(t, fixture, dir)
 	t.Chdir(dir)
 	t.Setenv("HOME", t.TempDir()) // isolate vault; never touches the real ~/.dso
+
+	// H2-D.6: runMigrate now establishes its own durable audit writer (startAuditFoundation); isolate its
+	// ledger exactly like agentTestEnv does for the agent's own tests, never touching the real system path.
+	auditDir := t.TempDir()
+	testDurableAuditPath = func() string { return filepath.Join(auditDir, "audit.jsonl") }
+	if err := audit.InitializeLedger(testDurableAuditPath()); err != nil {
+		t.Fatalf("InitializeLedger: %v", err)
+	}
+	// runMigrate's own audit teardown deliberately leaves the sink installed (so a late report is counted
+	// rather than silently vanishing) -- correct in production, but it would leak a closed sink into whatever
+	// test runs next in this binary. Reset it here, test-side, after each test using this fixture.
+	t.Cleanup(func() { testDurableAuditPath = nil; audit.SetDurable(nil) })
+
 	return dir
 }
 

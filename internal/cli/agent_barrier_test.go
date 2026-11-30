@@ -23,7 +23,7 @@ import (
 func TestAgentBarrier_RequiredFromTheStartOfAgentAudit(t *testing.T) {
 	if dir := os.Getenv("DSO_TEST_BARRIER_DIR"); dir != "" {
 		before := audit.Admit(audit.AdmitSecretRelease)
-		_, err := startAgentAudit(zap.NewNop(), filepath.Join(dir, "audit.jsonl")) // refused: not initialized
+		_, _, err := startAgentAudit(zap.NewNop(), filepath.Join(dir, "audit.jsonl")) // refused: not initialized
 		after := audit.Admit(audit.AdmitSecretRelease)
 		if before != nil || err == nil || !errors.Is(after, audit.ErrNotAdmitted) {
 			os.Stdout.WriteString("BARRIER-MISSING\n")

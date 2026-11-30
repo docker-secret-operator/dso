@@ -15,12 +15,14 @@ import (
 	"time"
 
 	"github.com/docker-secret-operator/dso/internal/agent"
+	"github.com/docker-secret-operator/dso/internal/auditgate"
 	"github.com/docker-secret-operator/dso/internal/core"
 	"github.com/docker-secret-operator/dso/internal/resolver"
 	dsoConfig "github.com/docker-secret-operator/dso/pkg/config"
 	"github.com/docker-secret-operator/dso/pkg/vault"
 	"github.com/docker/docker/client"
 	"github.com/spf13/cobra"
+	"go.uber.org/zap"
 	"gopkg.in/yaml.v3"
 )
 
@@ -291,6 +293,21 @@ func NewUpCmd() *cobra.Command {
 				// cancel the compose child gracefully.
 				sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 				defer stopSignals()
+
+				// H2-D.6: this process is about to run its own in-process agent (agent.NewAgent below), so it
+				// must establish its own durable audit writer first -- the SAME foundation the dso-agent
+				// systemd service establishes (startAuditFoundation, internal/cli/agent.go), at the SAME
+				// ledger path. If a separate dso-agent is already running against that ledger, this correctly
+				// refuses (ownership conflict) rather than risking two writers.
+				auditPath := agent.DurableAuditPath()
+				if testDurableAuditPath != nil {
+					auditPath = testDurableAuditPath()
+				}
+				_, auditTeardown, aerr := startAuditFoundation(zap.NewNop(), auditgate.Config{LedgerPath: auditPath})
+				if aerr != nil {
+					return fmt.Errorf("durable audit ownership is required for local vault operations: %w", aerr)
+				}
+				defer auditTeardown()
 
 				if err := requireLocalSecretUse(sigCtx); err != nil {
 					return err

@@ -1223,6 +1223,23 @@ func ReadVerified(path string) ([]Record, error) {
 	return recs, err
 }
 
+// StreamVerified is ReadVerified's bounded-memory counterpart (H2-E): it verifies the SAME chain through the
+// SAME scanChain verifier, but calls emit for each record one at a time instead of accumulating every record
+// into a slice first. Total memory stays O(one record), not O(ledger size), however large the file is. emit's
+// own error (e.g. a write failure) stops verification immediately and is returned as-is; a chain or I/O
+// failure is returned exactly as ReadVerified would report it.
+func StreamVerified(path string, emit func(Record) error) error {
+	f, err := os.Open(path) // #nosec G304 -- operator-configured state path
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	_, _, err = scanChain(f, chainState{}, MaxRecordBytes, func(rec Record, _ []byte, _ int64) error {
+		return emit(rec)
+	})
+	return err
+}
+
 var (
 	durable        atomic.Pointer[DurableSink]
 	durableFailure atomic.Uint64

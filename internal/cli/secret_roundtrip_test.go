@@ -2,16 +2,20 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/docker-secret-operator/dso/internal/agent"
 	"github.com/docker-secret-operator/dso/pkg/vault"
+	"go.uber.org/zap"
 )
 
-// isolatedVault points HOME at a temp dir and initialises a throwaway vault.
-// All values used by these tests are synthetic.
+// isolatedVault points HOME at a temp dir, initialises a throwaway vault, and starts a real in-process agent
+// on a temp socket (H2-D.6: vault get/set/list now go through the agent, which has the durable audit writer
+// the bare CLI process does not). All values used by these tests are synthetic.
 func isolatedVault(t *testing.T) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
@@ -19,6 +23,23 @@ func isolatedVault(t *testing.T) {
 	if err := vault.InitDefault(); err != nil {
 		t.Fatalf("InitDefault: %v", err)
 	}
+
+	// A short, independent temp dir: t.TempDir() embeds the full (sub)test name, which can exceed the Unix
+	// domain socket path length limit (~104 bytes on macOS) once a table-driven subtest name is appended.
+	shortDir, err := os.MkdirTemp("", "dsosock")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(shortDir) })
+	socketPath := filepath.Join(shortDir, "a.sock")
+	ctx, cancel := context.WithCancel(context.Background())
+	_, shutdown, err := agent.StartSocketServer(ctx, socketPath, nil, nil, zap.NewNop(), nil, nil)
+	if err != nil {
+		cancel()
+		t.Fatalf("StartSocketServer: %v", err)
+	}
+	t.Cleanup(func() { shutdown(); cancel() })
+	t.Setenv("DSO_SOCKET_PATH", socketPath)
 }
 
 func runSecretSet(t *testing.T, key string, stdin []byte, extra ...string) error {

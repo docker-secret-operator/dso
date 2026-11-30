@@ -6,7 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/docker-secret-operator/dso/internal/audit"
+	"github.com/docker-secret-operator/dso/internal/auditgate"
 	"github.com/docker-secret-operator/dso/pkg/vault"
+	"go.uber.org/zap"
 )
 
 // newTestVault isolates pkg/vault's default (~/.dso-rooted) storage to a
@@ -24,6 +27,22 @@ func newTestVault(t *testing.T) *vault.Vault {
 	if err != nil {
 		t.Fatalf("vault.LoadDefault: %v", err)
 	}
+
+	// H2-D.6: callers that go through requireLocalSecretUse (e.g. checkSecretExistence) need an eligible
+	// durable writer in THIS process for audit.Admit to see; isolate it exactly like setupIsolatedProject
+	// does for migrate's own tests, so this test's outcome never depends on what ran earlier in this binary.
+	auditDir := t.TempDir()
+	testDurableAuditPath = func() string { return filepath.Join(auditDir, "audit.jsonl") }
+	if err := audit.InitializeLedger(testDurableAuditPath()); err != nil {
+		t.Fatalf("InitializeLedger: %v", err)
+	}
+	t.Cleanup(func() { testDurableAuditPath = nil })
+	_, teardown, err := startAuditFoundation(zap.NewNop(), auditgate.Config{LedgerPath: testDurableAuditPath()})
+	if err != nil {
+		t.Fatalf("startAuditFoundation: %v", err)
+	}
+	t.Cleanup(func() { teardown(); audit.SetDurable(nil) })
+
 	return v
 }
 

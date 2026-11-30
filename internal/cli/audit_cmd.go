@@ -116,10 +116,6 @@ of authenticity or completeness (see ` + "`dso audit verify --help`" + `).`,
 			if _, failure := verifyAuditFile(path); failure != nil {
 				return failure
 			}
-			recs, err := audit.ReadVerified(path)
-			if err != nil {
-				return &exitCodeError{exitAuditUnavailable, fmt.Errorf("audit file changed during export: %s", printableUntrusted(err.Error()))}
-			}
 			var w = cmd.OutOrStdout()
 			if expOut != "" {
 				f, err := os.OpenFile(expOut, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- operator-chosen output path, never overwritten
@@ -129,11 +125,15 @@ of authenticity or completeness (see ` + "`dso audit verify --help`" + `).`,
 				defer func() { _ = f.Close() }()
 				w = f
 			}
+			// H2-E: streams one record at a time (audit.StreamVerified) instead of holding the whole ledger
+			// in memory (audit.ReadVerified) -- the preceding verifyAuditFile pass above already confirmed
+			// the whole chain is good, so a failure here would mean the file changed underneath us between
+			// the two passes, not an unverified export.
 			enc := json.NewEncoder(w)
-			for _, r := range recs {
-				if err := enc.Encode(r); err != nil { // #nosec G117 -- Record carries the secret name only
-					return err
-				}
+			if err := audit.StreamVerified(path, func(r audit.Record) error {
+				return enc.Encode(r) // #nosec G117 -- Record carries the secret name only
+			}); err != nil {
+				return &exitCodeError{exitAuditUnavailable, fmt.Errorf("audit file changed during export: %s", printableUntrusted(err.Error()))}
 			}
 			return nil
 		},
@@ -141,6 +141,71 @@ of authenticity or completeness (see ` + "`dso audit verify --help`" + `).`,
 	export.Flags().StringVar(&expFile, "file", "", "audit file to export (default: the agent's durable audit file)")
 	export.Flags().StringVar(&expOut, "output", "", "write to this new file (mode 0600) instead of stdout")
 	parent.AddCommand(export)
+
+	var incFile string
+	incident := &cobra.Command{
+		Use:   "incident",
+		Short: "Show the ledger's open incident and last acknowledgment, if any (read-only)",
+		Args:  cobra.NoArgs,
+		Long: `Reads the agent's durable audit marker and reports whether an incident is
+currently open, and the most recent acknowledgment recorded, if any. It takes
+no lock and never conflicts with a running agent: unlike 'dso audit ack', this
+is safe to run at any time.
+
+An open incident's ID and lifecycle are exactly what 'dso audit ack' needs.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			path := incFile
+			if path == "" {
+				path = agent.DurableAuditPath()
+			}
+			open, lastAck, err := audit.InspectIncident(path)
+			if err != nil {
+				return &exitCodeError{exitAuditUnavailable, fmt.Errorf("incident inspection unavailable: %s", printableUntrusted(err.Error()))}
+			}
+			out := cmd.OutOrStdout()
+			if open != nil {
+				_, _ = fmt.Fprintf(out, "Open incident: %s (lifecycle %s, severity %s, reason %s)\n", open.ID, open.Lifecycle, open.Severity, open.Reason)
+				_, _ = fmt.Fprintf(out, "Acknowledge with: dso audit ack %s %s\n", open.ID, open.Lifecycle)
+			} else {
+				_, _ = fmt.Fprintln(out, "No open incident.")
+			}
+			if lastAck != nil {
+				_, _ = fmt.Fprintf(out, "Last acknowledgment: incident %s, lifecycle %s, severity %s, reason %s\n", lastAck.Incident, lastAck.Lifecycle, lastAck.Severity, lastAck.Reason)
+			}
+			return nil
+		},
+	}
+	incident.Flags().StringVar(&incFile, "file", "", "audit file whose directory to inspect (default: the agent's durable audit file)")
+	parent.AddCommand(incident)
+
+	var ackFile string
+	ack := &cobra.Command{
+		Use:   "ack <incident-id> <lifecycle-id>",
+		Short: "Acknowledge the ledger's open incident (root-only, offline)",
+		Args:  cobra.ExactArgs(2),
+		Long: `Acknowledges the open incident named by <incident-id>, recorded in writer
+lifecycle <lifecycle-id>. Both are shown by 'dso audit incident'.
+
+This is an OFFLINE, root-only operation: it takes the ledger's exclusive lock,
+so it fails while the agent is running. It never repairs, truncates or resets
+anything; it only records that the incident was seen. Acknowledging the wrong
+incident or lifecycle id is refused, not silently ignored. Repeating it after
+success is a no-op.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			path := ackFile
+			if path == "" {
+				path = agent.DurableAuditPath()
+			}
+			if err := audit.AcknowledgeIncident(path, args[0], args[1]); err != nil {
+				return &exitCodeError{exitAuditUnavailable, fmt.Errorf("acknowledgment refused: %s", printableUntrusted(err.Error()))}
+			}
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Incident acknowledged.")
+			return nil
+		},
+	}
+	ack.Flags().StringVar(&ackFile, "file", "", "audit file whose ledger to acknowledge against (default: the agent's durable audit file)")
+	parent.AddCommand(ack)
+
 	parent.AddCommand(newAuditStateCmds(defaultAuditStateDeps())...)
 	return parent
 }

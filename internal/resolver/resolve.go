@@ -200,12 +200,16 @@ func processSecretURI(uri string, v *vault.Vault, composeProject, serviceName, k
 			return "", false, fmt.Errorf("env key '%s': %w", key, err)
 		}
 
-		if err := audit.RequireSecret(context.Background(), "", ""); err != nil {
-			return "", false, fmt.Errorf("env key '%s': %w", key, err)
-		}
-		sec, err := v.Get(targetProject, secretPath)
-		if err != nil {
-			return "", false, fmt.Errorf("env key '%s': failed to read vault: %w", key, err)
+		var sec vault.Secret
+		if rerr := audit.ReleaseSecret(context.Background(), "agent", targetProject, secretPath, func(context.Context) (string, error) {
+			var gerr error
+			sec, gerr = v.Get(targetProject, secretPath)
+			if gerr != nil {
+				return audit.SecretAcquisitionFailed, gerr
+			}
+			return audit.SecretDelivered, nil
+		}); rerr != nil {
+			return "", false, fmt.Errorf("env key '%s': %w", key, rerr)
 		}
 
 		// Secure logging: remove sensitive URI path from stdout
@@ -225,12 +229,16 @@ func processSecretURI(uri string, v *vault.Vault, composeProject, serviceName, k
 			return "", false, fmt.Errorf("env key '%s': %w", key, err)
 		}
 
-		if err := audit.RequireSecret(context.Background(), "", ""); err != nil {
-			return "", false, fmt.Errorf("env key '%s': %w", key, err)
-		}
-		sec, err := v.Get(targetProject, secretPath)
-		if err != nil {
-			return "", false, fmt.Errorf("env key '%s': failed to read vault: %w", key, err)
+		var sec vault.Secret
+		if rerr := audit.ReleaseSecret(context.Background(), "agent", targetProject, secretPath, func(context.Context) (string, error) {
+			var gerr error
+			sec, gerr = v.Get(targetProject, secretPath)
+			if gerr != nil {
+				return audit.SecretAcquisitionFailed, gerr
+			}
+			return audit.SecretDelivered, nil
+		}); rerr != nil {
+			return "", false, fmt.Errorf("env key '%s': %w", key, rerr)
 		}
 
 		// Generate deterministic file name: <service>_<hash(project:path)[:16]>

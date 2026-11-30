@@ -84,15 +84,21 @@ func TestAuditFoundation_RefusedStateRegistersNothingAndMutatesNothing(t *testin
 	}
 }
 
-func TestAuditFoundation_RecorderFailureRefusesStartup(t *testing.T) {
-	dir, p := foundationState(t)
-	_, teardown, err := startAuditFoundation(zap.NewNop(), auditgate.Config{LedgerPath: p,
+// TestAuditFoundation_RecorderFailureStartsRestricted is H2-D.5: a recorder construction failure means the
+// ledger itself was safely opened and owned, so there is something to report status from. Startup now
+// proceeds in ModeRestricted (status and recovery inspection only, enforced by AgentServer.ModeFunc at the IPC
+// layer -- see server_authz_test.go) instead of refusing outright, matching ReasonRecorderFailed's distinct
+// treatment from ReasonOwnershipConflict/ReasonNotInitialized (still a hard refusal; see the two tests above).
+func TestAuditFoundation_RecorderFailureStartsRestricted(t *testing.T) {
+	_, p := foundationState(t)
+	gate, teardown, err := startAuditFoundation(zap.NewNop(), auditgate.Config{LedgerPath: p,
 		NewRecorder: func(*audit.DurableSink, audit.RecorderOptions) (*audit.Recorder, error) {
 			return nil, errors.New("synthetic recorder failure")
 		}})
-	if err == nil || teardown != nil || audit.CurrentDurableStatus().Enabled || markerClean(t, dir) {
-		t.Fatal("partial startup must refuse and stay unclean", err)
+	if err != nil || teardown == nil || gate == nil || gate.Mode() != auditgate.ModeRestricted || gate.Status().Reason != auditgate.ReasonRecorderFailed {
+		t.Fatal("a recorder failure must start restricted, not refuse", err, gate)
 	}
+	teardown()
 }
 
 func TestAuditFoundation_OutstandingProducerPreservesTheActiveLifecycle(t *testing.T) {

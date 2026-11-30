@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/docker-secret-operator/dso/internal/injector"
 	"github.com/docker-secret-operator/dso/pkg/config"
 	"github.com/docker-secret-operator/dso/pkg/vault"
 	"github.com/spf13/cobra"
@@ -178,16 +179,18 @@ Values must be valid UTF-8 and at most 1MB.`,
 				return err
 			}
 
-			if err := requireLocalSecretUse(cmd.Context()); err != nil {
+			client, err := dialVaultAgent()
+			if err != nil {
 				return err
 			}
-			v, err := vault.LoadDefault()
-			if err != nil {
-				return fmt.Errorf("failed to load vault (run 'docker dso init' first): %w", err)
-			}
+			defer func() { _ = client.Close() }()
 
-			if err := v.Set(project, path, value); err != nil {
-				return fmt.Errorf("failed to save secret: %w", err)
+			resp, err := client.VaultSet(project, path, value)
+			if err != nil {
+				return fmt.Errorf("vault set request failed: %w", err)
+			}
+			if resp.Error != "" {
+				return fmt.Errorf("failed to save secret: %s", resp.Error)
 			}
 
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "✅ Secret '%s/%s' saved successfully.\n", project, path)
@@ -196,6 +199,21 @@ Values must be valid UTF-8 and at most 1MB.`,
 	}
 	cmd.Flags().BoolVar(&trimNewline, "trim-newline", false, "Remove one trailing newline from piped input (nothing else is trimmed)")
 	return cmd
+}
+
+// dialVaultAgent connects to the running agent for the H2-D.6 vault RPCs (VaultGet/VaultSet/VaultList): the
+// bare CLI process has no durable audit writer of its own, so these local-vault operations are authorized and
+// performed inside the agent, the same way provider-backed secret operations already are.
+func dialVaultAgent() (*injector.AgentClient, error) {
+	socketPath := "/run/dso/dso.sock"
+	if custom := os.Getenv("DSO_SOCKET_PATH"); custom != "" {
+		socketPath = custom
+	}
+	client, err := injector.NewAgentClient(socketPath)
+	if err != nil {
+		return nil, fmt.Errorf("agent not available: %w\n\nEnsure 'docker dso up' or 'dso-agent' is running: local vault operations are authorized through the agent", err)
+	}
+	return client, nil
 }
 
 func newSecretGetCmd() *cobra.Command {
@@ -229,26 +247,24 @@ project "global" is used (the same default as 'secret set', 'secret list' and
 				return err
 			}
 
-			if err := requireLocalSecretUse(cmd.Context()); err != nil {
+			client, err := dialVaultAgent()
+			if err != nil {
 				return err
 			}
-			v, err := vault.LoadDefault()
-			if err != nil {
-				return fmt.Errorf("failed to load vault: %w", err)
-			}
+			defer func() { _ = client.Close() }()
 
-			sec, err := v.Get(project, path)
+			resp, err := client.VaultGet(project, path)
 			if err != nil {
-				if errors.Is(err, vault.ErrSecretNotFound) {
-					return err
-				}
-				return fmt.Errorf("failed to read secret: %w", err)
+				return fmt.Errorf("vault get request failed: %w", err)
+			}
+			if resp.Error != "" {
+				return fmt.Errorf("failed to read secret: %s", resp.Error)
 			}
 
 			if newline {
-				_, _ = fmt.Fprintln(cmd.OutOrStdout(), sec.Value)
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), resp.Value)
 			} else {
-				_, _ = fmt.Fprint(cmd.OutOrStdout(), sec.Value)
+				_, _ = fmt.Fprint(cmd.OutOrStdout(), resp.Value)
 			}
 			return nil
 		},
@@ -269,18 +285,20 @@ func newSecretListCmd() *cobra.Command {
 				project = strings.TrimSpace(args[0])
 			}
 
-			if err := requireLocalSecretUse(cmd.Context()); err != nil {
+			client, err := dialVaultAgent()
+			if err != nil {
 				return err
 			}
-			v, err := vault.LoadDefault()
-			if err != nil {
-				return fmt.Errorf("failed to load vault: %w", err)
-			}
+			defer func() { _ = client.Close() }()
 
-			paths, err := v.List(project)
+			resp, err := client.VaultList(project)
 			if err != nil {
-				return fmt.Errorf("failed to list secrets: %w", err)
+				return fmt.Errorf("vault list request failed: %w", err)
 			}
+			if resp.Error != "" {
+				return fmt.Errorf("failed to list secrets: %s", resp.Error)
+			}
+			paths := resp.Paths
 
 			if len(paths) == 0 {
 				fmt.Printf("No secrets found for project '%s'.\n", project)
@@ -331,14 +349,6 @@ func newEnvImportSubCmd() *cobra.Command {
 			}
 			defer func() { _ = file.Close() }()
 
-			if err := requireLocalSecretUse(cmd.Context()); err != nil {
-				return err
-			}
-			v, err := vault.LoadDefault()
-			if err != nil {
-				return fmt.Errorf("failed to load vault: %w", err)
-			}
-
 			parsed, err := parseDotEnv(file)
 			if err != nil {
 				return err
@@ -356,8 +366,24 @@ func newEnvImportSubCmd() *cobra.Command {
 				return nil
 			}
 
-			if err := v.SetBatch(project, batch); err != nil {
-				return fmt.Errorf("failed to save imported secrets: %w", err)
+			client, err := dialVaultAgent()
+			if err != nil {
+				return err
+			}
+			defer func() { _ = client.Close() }()
+
+			// One VaultSet per key: each is its own authorized, individually audited Critical operation
+			// (H2-D.6), rather than a single opaque batch grant covering every key in the file. A failure
+			// partway stops immediately -- the keys already set are not rolled back, so a re-run after
+			// fixing the cause is safe (VaultSet overwrites, it does not duplicate).
+			for key, value := range batch {
+				resp, serr := client.VaultSet(project, key, value)
+				if serr != nil {
+					return fmt.Errorf("failed to save imported secret %q: %w", key, serr)
+				}
+				if resp.Error != "" {
+					return fmt.Errorf("failed to save imported secret %q: %s", key, resp.Error)
+				}
 			}
 
 			fmt.Printf("✅ Successfully imported %d secrets to project '%s'.\n", len(batch), project)

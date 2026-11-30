@@ -297,3 +297,81 @@ var _ = promauto.NewGaugeFunc(
 		return 0
 	},
 )
+
+// AuditHealthSnapshot (H2-E) is a plain, local copy of the durable audit writer's bounded, non-sensitive
+// health counters -- defined here rather than importing internal/audit's own status type, because
+// internal/audit already imports this package (for AuditDurableWriteFailuresTotal above): importing back
+// would cycle. The caller (internal/cli's agent startup) converts from audit.DurableStatus to this struct
+// when it calls SetAuditHealthFunc. Every field is a bounded count or a boolean; none is a secret, a path, or
+// unbounded-cardinality.
+type AuditHealthSnapshot struct {
+	Healthy, RecoveryRequired, CriticalEligible bool
+	LostEvents, UnknownEvents, RejectedEvents   uint64
+	DroppedEvents, TelemetryDropped             uint64
+}
+
+var auditHealthFunc atomic.Pointer[func() AuditHealthSnapshot]
+
+// SetAuditHealthFunc sets the callback the dso_audit_* gauges below read at scrape time. Pass nil to report
+// the zero snapshot (no writer installed).
+func SetAuditHealthFunc(f func() AuditHealthSnapshot) {
+	if f == nil {
+		auditHealthFunc.Store(nil)
+		return
+	}
+	auditHealthFunc.Store(&f)
+}
+
+func auditSnapshot() AuditHealthSnapshot {
+	if f := auditHealthFunc.Load(); f != nil {
+		return (*f)()
+	}
+	return AuditHealthSnapshot{}
+}
+
+var _ = promauto.NewGaugeFunc(
+	prometheus.GaugeOpts{Name: "dso_audit_healthy", Help: "1 if the durable audit writer is Healthy, 0 otherwise (degraded, broken, or no writer installed)"},
+	func() float64 { return boolToFloat(auditSnapshot().Healthy) },
+)
+
+var _ = promauto.NewGaugeFunc(
+	prometheus.GaugeOpts{Name: "dso_audit_recovery_required", Help: "1 if an incident restored from durable state is unresolved"},
+	func() float64 { return boolToFloat(auditSnapshot().RecoveryRequired) },
+)
+
+var _ = promauto.NewGaugeFunc(
+	prometheus.GaugeOpts{Name: "dso_audit_critical_eligible", Help: "1 if the writer is healthy and its active lifecycle is durably published (the H2-D authorization precondition)"},
+	func() float64 { return boolToFloat(auditSnapshot().CriticalEligible) },
+)
+
+var _ = promauto.NewGaugeFunc(
+	prometheus.GaugeOpts{Name: "dso_audit_lost_events", Help: "Mandatory audit events known not to have been recorded, since process start"},
+	func() float64 { return float64(auditSnapshot().LostEvents) },
+)
+
+var _ = promauto.NewGaugeFunc(
+	prometheus.GaugeOpts{Name: "dso_audit_unknown_events", Help: "Mandatory audit events whose recording outcome is unknown, since process start"},
+	func() float64 { return float64(auditSnapshot().UnknownEvents) },
+)
+
+var _ = promauto.NewGaugeFunc(
+	prometheus.GaugeOpts{Name: "dso_audit_rejected_events", Help: "Mandatory audit events refused because the writer was Broken, since process start"},
+	func() float64 { return float64(auditSnapshot().RejectedEvents) },
+)
+
+var _ = promauto.NewGaugeFunc(
+	prometheus.GaugeOpts{Name: "dso_audit_dropped_events", Help: "Best-effort audit events dropped (e.g. queue overflow), since process start"},
+	func() float64 { return float64(auditSnapshot().DroppedEvents) },
+)
+
+var _ = promauto.NewGaugeFunc(
+	prometheus.GaugeOpts{Name: "dso_audit_telemetry_dropped", Help: "Authentication-abuse telemetry events dropped (never a mandatory-event incident), since process start"},
+	func() float64 { return float64(auditSnapshot().TelemetryDropped) },
+)
+
+func boolToFloat(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
+}

@@ -43,6 +43,21 @@ Existing read-only tools:
 
 Remember that a rotation request accepted over REST (HTTP 202) means it started, not that it succeeded; the outcome arrives as `rotation_succeeded` or `rotation_failed` events.
 
-## 3. Not covered
+## 3. Restricted mode, incidents and protective recovery (H2-D.5 / H2-E)
+
+| Question | How to check |
+|---|---|
+| Is the agent running restricted? | Agent log on startup: "Durable audit is not fully healthy: the agent starts in a restricted capacity". `dso status` reports the mode. In this mode the IPC socket still answers status and recovery-inspection calls; it refuses `GetSecret`, `TriggerReconciliation`, `VaultGet`/`VaultSet` with "is not permitted while the agent is in restricted mode". Logout, session revocation and `dso recovery interrupt` (below) remain available. |
+| Why did the agent refuse to start at all, rather than starting restricted? | Only two `ModeRestricted` reasons are allowed to start restricted: a failed recorder, or a not-yet-eligible writer. Every other reason -- another process already owns the ledger, the ledger was never initialized, or its state is corrupt/unverifiable/unsafe-path -- is a hard refusal with no restricted fallback, by design. Read the refusal reason in the log; it names which. |
+| Is there an open incident? | `dso audit incident` (read-only, no lock; safe to run while the agent is up). It prints the incident id and lifecycle id if one is open, and the exact `dso audit ack <id> <lifecycle>` command to resolve it. |
+| How do I acknowledge an incident? | `dso audit ack <incident-id> <lifecycle-id>` (shown by `dso audit incident`). This is root-only and OFFLINE: it takes the ledger's exclusive lock, so it fails while the agent is running. Stop the agent first. It never repairs or truncates anything, is idempotent, and refuses a wrong incident or lifecycle id rather than silently ignoring it. |
+| An operation is stuck `in_progress` or `rollback_required` -- can I interrupt it without restarting the agent? | `dso recovery interrupt <rotation-id>` (the id shown by `dso recovery list`). Root-only, and the agent must be running (it dials the agent's IPC socket). It applies the SAME conservative recovery engine the agent runs automatically at startup, on demand, to just that one operation: it may restore the original container, recognize the operation as already complete, or -- if ownership, journal provenance or live routing cannot be positively established -- leave the record unchanged and report it `unresolved`. It never delivers a new secret value, and an unresolved result is never reported as a successful rollback. Exit 0 means resolved; exit 22 means found but unresolved (retry later, or fall back to the manual runbook below); exit 1 means it could not reach the agent or the id was invalid. |
+| How do I tell an unresolved interrupt apart from a successful one? | `dso recovery interrupt`'s own exit code and printed `Resolved`/`Unresolved` line; also `dso recovery explain <id>` afterward to see the record's current state. Never infer success merely from the command returning 0 output -- check the explicit status. |
+| Is export or verify going to exhaust memory on a very large ledger? | No: both `dso audit verify` and `dso audit export` stream the chain one record at a time (bounded per-record size, never the whole file in memory). `GET /api/audit/export` uses the same streaming path. |
+| Are there metrics for any of this? | `dso_audit_healthy`, `dso_audit_recovery_required`, `dso_audit_critical_eligible` (gauges, 0/1), and `dso_audit_lost_events` / `dso_audit_unknown_events` / `dso_audit_rejected_events` / `dso_audit_dropped_events` / `dso_audit_telemetry_dropped` (monotonic counts since process start). None carries a secret value, a path, or an unbounded-cardinality label. |
+
+If `dso recovery interrupt` reports `unresolved` and the operation still blocks new rotations after a retry, escalate to `docs/operations/MANUAL-RECOVERY-RUNBOOK.md`'s manual procedure -- interrupt is the fast path for the cases its engine can positively resolve, not a replacement for that runbook.
+
+## 4. Not covered
 
 Real-Docker delivery qualification, live systemd behaviour and hosted CI have not been executed; this page describes what the code and its Docker-free tests establish.

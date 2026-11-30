@@ -48,8 +48,9 @@ const (
 	// success | failure | rate_limited.
 	auditAuthLoginEvent      = "auth_login"
 	auditAuthLogoutEvent     = "auth_logout"
-	auditSessionsRevokeEvent = "sessions_revoke_others"
-	auditSessionRevokeEvent  = "session_revoke"
+	auditSessionsRevokeEvent         = "sessions_revoke_others"
+	auditSessionRevokeEvent          = "session_revoke"
+	auditEmergencyAccessRemovalEvent = "emergency_access_removal"
 )
 
 // webuiActor is the actor for a verified WebUI operator session.

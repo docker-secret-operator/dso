@@ -17,6 +17,70 @@ type AgentAPI interface {
 	TriggerReconciliation(req *ReconcileRequest, resp *ReconcileResponse) error
 	GetStatus(req *StatusRequest, resp *StatusResponse) error
 	CheckProviderConnectivity(req *ProviderCheckRequest, resp *ProviderCheckResponse) error
+	InterruptOperation(req *InterruptRequest, resp *InterruptResponse) error
+	VaultGet(req *VaultGetRequest, resp *VaultGetResponse) error
+	VaultSet(req *VaultSetRequest, resp *VaultSetResponse) error
+	VaultList(req *VaultListRequest, resp *VaultListResponse) error
+}
+
+// H2-D.6: local vault operations go through the agent, which owns the durable audit writer the bare CLI
+// process does not; a vault secret is identified by (Project, Path), authorized the same way a provider secret
+// is (audit.ReleaseSecret), with Project filling the provider slot.
+
+// VaultGetRequest asks the agent to decrypt and disclose one vault secret.
+type VaultGetRequest struct {
+	Project, Path string
+}
+
+// VaultGetResponse carries the decrypted value. Error is set, Value left empty, when the secret does not
+// exist or the operation was refused -- the caller distinguishes "not found" from "refused" by the message.
+type VaultGetResponse struct {
+	Value string
+	Meta  map[string]string
+	Error string
+}
+
+// VaultSetRequest asks the agent to create or overwrite one vault secret's value.
+type VaultSetRequest struct {
+	Project, Path, Value string
+}
+
+type VaultSetResponse struct {
+	Error string
+}
+
+// VaultListRequest asks the agent for the names of every secret in one project, without disclosing any value.
+type VaultListRequest struct {
+	Project string
+}
+
+type VaultListResponse struct {
+	Paths []string
+	Error string
+}
+
+// InterruptRequest asks the agent to safely interrupt one named rotation: the same conservative recovery
+// engine that runs automatically at startup (observe-before-mutate, escalate on any ambiguity, never replay a
+// completed or uncertain external action), run on demand for one operation instead of every unresolved one.
+// This is also DSO's explicit protective rollback: when the engine finds the candidate unverified, it restores
+// the original exactly as it would after a crash; it never delivers a new secret value.
+type InterruptRequest struct {
+	// RotationID is the journal key shown by 'dso recovery list' / 'dso recovery explain'.
+	RotationID string
+}
+
+// InterruptResponse reports what the attempt actually established, never an assumed outcome. Found is false
+// when RotationID names no record this agent's state tracker holds (nothing to interrupt). Resolved is true
+// only when the engine positively established a safe end state (the original preserved and verified, or the
+// rotation independently found already complete); false means it is unchanged and requires manual recovery or
+// reconciliation (uncertain external action, ambiguous ownership, cancelled observation), in which case Reason
+// explains why, and the caller must never treat that as a successful rollback.
+type InterruptResponse struct {
+	Found          bool
+	Resolved       bool
+	Status         string // the record's resulting Status (unchanged if Found is false)
+	OperationState string
+	Reason         string
 }
 
 // ReconcileRequest asks the agent to re-fetch and, if changed, re-rotate one
