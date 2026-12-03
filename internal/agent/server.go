@@ -2,16 +2,16 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/docker/docker/client"
 	"net"
-	"net/http"
 	"net/rpc"
 	"os"
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -62,6 +62,14 @@ type AgentServer struct {
 	// audit foundation is started. This is deliberately a func, not a stored value: the mode changes at
 	// runtime (an incident clears, a writer degrades), and every call must see the current one.
 	ModeFunc func() auditgate.Mode
+	// Docker is the agent's own Docker client, used by InjectSecret; nil refuses injection.
+	Docker *client.Client
+	// CentralRefusal, when set, is why the configured central instances may not be used (for example an
+	// untrusted configuration file).
+	CentralRefusal string
+
+	// faults is empty in release builds; test builds use it to inject store faults.
+	faults testFaults
 }
 
 // ipcMethodCapability maps each IPC method to the auditgate.Capability it exercises, for the mode check in
@@ -78,6 +86,10 @@ var ipcMethodCapability = map[string]auditgate.Capability{
 	"VaultGet":                  auditgate.CapVaultDisclosure,
 	"VaultSet":                  auditgate.CapVaultMutation,
 	"VaultList":                 auditgate.CapSecretFetch,
+	"VaultDelete":               auditgate.CapVaultMutation,
+	"InjectSecret":              auditgate.CapSecretInjection,
+	"CentralGet":                auditgate.CapVaultDisclosure,
+	"CentralRollback":           auditgate.CapVaultMutation,
 }
 
 func (s *AgentServer) Emit(msg string) {
@@ -101,23 +113,6 @@ func (s *AgentServer) GetEvents(req *api.AgentRequest, resp *api.AgentResponse) 
 	return nil
 }
 
-// GetSecret is the net/rpc-registered entry point used by the Unix-socket IPC
-// path. It is overridden per-connection by agentConn.GetSecret (see below),
-// which supplies the real, SO_PEERCRED-authenticated caller identity for
-// audit attribution; this exported method (reachable directly, not via RPC,
-// from StartDriverServer's HTTP path -- ServeHTTP has no peer-credential
-// concept of its own) attributes audit entries to that distinct caller instead.
-func (s *AgentServer) GetSecret(req *api.AgentRequest, resp *api.AgentResponse) error {
-	// DENIED (H2-D.3): the secret driver socket carries no authenticated caller identity, so no release can be
-	// authorized for it.
-	if audit.RequireSecret(context.Background(), "", "") != nil {
-		audit.Log(context.Background(), "secret_fetch", "docker-secret-driver", "", req.Secret, "", "failed")
-		resp.Error = errAuditModeRefused.Error()
-		return errAuditModeRefused
-	}
-	return s.getSecret(req, resp, "docker-secret-driver")
-}
-
 // TriggerReconciliation re-fetches one (or, if req.Secret is empty, all)
 // configured secrets from their providers right now, rotating any whose
 // value actually changed. This backs `docker dso sync`, which previously
@@ -130,8 +125,30 @@ func (s *AgentServer) GetSecret(req *api.AgentRequest, resp *api.AgentResponse) 
 // or recognizes an already-complete state. An ambiguous or uncertain result is reported as unresolved, never
 // as a successful rollback.
 func (s *AgentServer) InterruptOperation(req *api.InterruptRequest, resp *api.InterruptResponse) error {
+	// The audit reports below come from a registered producer: an unregistered one would make the writer
+	// forbid a clean lifecycle.
+	auditCtx, producingDone := audit.Producing(context.Background())
+	defer producingDone()
 	if s.Trigger == nil || s.Trigger.StateTracker == nil {
 		return fmt.Errorf("recovery engine not available on this agent")
+	}
+	// One interruption at a time: two passes over one record would issue the same Docker actions twice.
+	if !s.Trigger.interruptMu.TryLock() {
+		return errors.New("another interruption is in progress; nothing was changed")
+	}
+	defer s.Trigger.interruptMu.Unlock()
+	if g := s.Trigger.guard; g != nil && g.armed.Load() && !g.settled.Load() {
+		return errors.New("startup recovery has not completed; nothing was changed")
+	}
+	if corrupt, where := s.Trigger.StateTracker.Corrupt(); corrupt {
+		return fmt.Errorf("persisted rotation state is unreadable (preserved at %s); manual recovery required", where)
+	}
+	// An operation this process is executing is cancelled cooperatively, also in the instant before its journal
+	// record exists; recovery never runs beside it.
+	if op, active := s.Trigger.StateTracker.active.requestCancel(req.RotationID); active {
+		resp.Found = true
+		s.awaitCancellation(auditCtx, req.RotationID, op, resp)
+		return nil
 	}
 	before := s.Trigger.StateTracker.recordByID(req.RotationID)
 	if before == nil {
@@ -139,7 +156,25 @@ func (s *AgentServer) InterruptOperation(req *api.InterruptRequest, resp *api.In
 		return nil
 	}
 	resp.Found = true
+	resp.Status, resp.OperationState = before.Status, before.OperationState
+	switch before.Status {
+	case "in_progress", "rollback_required", "critical_error":
+	default:
+		resp.Resolved = true // already settled: nothing to interrupt, nothing is touched
+		return nil
+	}
+	st := s.Trigger.StateTracker
+	// Recovery needs a record without a worker: inherited from an earlier process, or settled after an
+	// accepted cancellation. A record of unknown ownership is never raced.
+	if !st.loadedAtStartup(before.RotationID) && !st.active.wasCancelled(before.RotationID) {
+		resp.Reason = "the operation was started by the running agent and cannot be shown to have ended; unchanged " +
+			"(if it is stuck, restart the agent so startup recovery takes it over)"
+		return nil
+	}
 	ar := s.Trigger.newRecoveryHandler()
+	if s.Trigger.tuneRecovery != nil {
+		s.Trigger.tuneRecovery(ar)
+	}
 	ar.recoverSingleRotation(context.Background(), before)
 
 	after := s.Trigger.StateTracker.recordByID(req.RotationID)
@@ -161,79 +196,175 @@ func (s *AgentServer) InterruptOperation(req *api.InterruptRequest, resp *api.In
 	default:
 		resp.Resolved = true
 	}
-	audit.Log(context.Background(), "operation_interrupt", "", "", "", req.RotationID,
+	audit.Log(auditCtx, "operation_interrupt", "", "", "", req.RotationID,
 		map[bool]string{true: "resolved", false: "unresolved"}[resp.Resolved])
 	return nil
 }
 
-// VaultGet is H2-D.6's agent-mediated local vault disclosure: the bare CLI has no durable audit writer of its
-// own (see internal/cli/secret_denied.go), so this runs inside the agent, which does. Project fills
-// audit.ReleaseSecret's provider slot; Path is the secret. The vault is opened fresh per call (LoadDefault,
-// the same call the CLI used to make directly) -- no plaintext is cached here beyond this one response.
-func (s *AgentServer) VaultGet(req *api.VaultGetRequest, resp *api.VaultGetResponse) error {
-	v, err := vault.LoadDefault()
-	if err != nil {
-		resp.Error = err.Error()
-		return nil
+// awaitCancellation waits a bounded time for a cancelled operation to settle and reports what is actually
+// known. Cancellation is never reported as a rollback. Resolved only when no forward step had started.
+func (s *AgentServer) awaitCancellation(auditCtx context.Context, id string, op *activeOp, resp *api.InterruptResponse) {
+	st := s.Trigger.StateTracker
+	resp.Cancelled = true
+	settled := false
+	timer := time.NewTimer(interruptSettleTimeout)
+	defer timer.Stop()
+	shutdown := false
+	select {
+	case <-op.done:
+		settled = true
+	case <-timer.C:
+	case <-engineDone(s.Trigger): // the agent is stopping: stop waiting; the operation is not abandoned
+		shutdown = true
 	}
-	err = audit.ReleaseSecret(context.Background(), "agent", req.Project, req.Path, func(context.Context) (string, error) {
-		sec, gerr := v.Get(req.Project, req.Path)
-		if gerr != nil {
-			return audit.SecretAcquisitionFailed, gerr
+	blockedAt, started := st.active.snapshot(op)
+	record := st.recordByID(id)
+	resp.Status, resp.OperationState = "", ""
+	if record != nil {
+		resp.Status, resp.OperationState = record.Status, record.OperationState
+	}
+	switch {
+	case !settled && shutdown:
+		resp.Reason = "cancellation accepted, but the agent is shutting down before the operation settled; its state is not known " +
+			"yet. No further step will start. The next start recovers it from the journal"
+	case !settled:
+		resp.Reason = "cancellation accepted; a step already in progress has not finished and its outcome is unknown so far. " +
+			"No further step will start. Check again, and reconcile if it does not settle"
+	case blockedAt != "" && !started:
+		resp.Resolved = true
+		resp.Reason = "cancelled before any change to a container (refused step " + blockedAt + ")"
+	case blockedAt != "":
+		resp.Reason = "cancelled before step " + blockedAt + "; earlier steps had run. This is not a confirmed rollback: " +
+			"inspect with 'dso recovery explain', then interrupt again to apply the recovery engine"
+	default:
+		resp.Resolved = record == nil || record.Status == "completed"
+		resp.Reason = "the operation ended before the cancellation could take effect"
+	}
+	status := "unresolved"
+	if resp.Resolved {
+		status = "resolved"
+	}
+	audit.Log(auditCtx, "operation_interrupt", "", "", "", id, status)
+}
+
+// Local vault operations (H2-D.6, OD-D36, OD-D37). Each one runs under a durable per-operation
+// authorization bound to the authenticated caller, the project, the secret and the action, and the vault is
+// neither opened nor decrypted before that authorization has been consumed. The vault stores all projects in
+// one encrypted blob (OD-D36), so every operation, listing included, decrypts the whole blob inside this
+// process; only what the authorized operation names leaves it, and nothing decrypted is cached.
+const (
+	vaultScopeGet    = "vault:get"
+	vaultScopeSet    = "vault:set"
+	vaultScopeList   = "vault:list"
+	vaultScopeDelete = "vault:delete"
+	// vaultAllSecrets is the secret name a project-wide listing is authorized and recorded under.
+	vaultAllSecrets = "*"
+)
+
+// withVault authorizes one vault operation, then opens the vault and runs fn. The returned text is the
+// caller-facing error ("" on success).
+func (s *AgentServer) withVault(actor, project, secret, scope string, fn func(*vault.Vault) (string, error)) string {
+	err := audit.ReleaseSecretScoped(context.Background(), actor, strings.TrimSpace(project), strings.TrimSpace(secret), scope,
+		func(context.Context) (string, error) {
+			v, err := vault.LoadDefault()
+			if err != nil {
+				return audit.SecretAcquisitionFailed, err
+			}
+			return fn(v)
+		})
+	if err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// vaultWriteState reports what a failed or successful vault write established. A committed but
+// unconfirmed write is unknown, never a success, and is not retried.
+func vaultWriteState(err error) (string, error) {
+	switch {
+	case err == nil:
+		return audit.SecretDelivered, nil
+	case vault.IsCommitted(err):
+		return audit.SecretUnknown, err
+	case errors.Is(err, vault.ErrSecretNotFound):
+		return audit.SecretAcquisitionFailed, err
+	default:
+		return audit.SecretDeliveryFailed, err
+	}
+}
+
+// VaultGet decrypts and discloses one vault secret.
+func (s *AgentServer) VaultGet(req *api.VaultGetRequest, resp *api.VaultGetResponse) error {
+	return s.vaultGet(req, resp, "agent")
+}
+
+func (s *AgentServer) vaultGet(req *api.VaultGetRequest, resp *api.VaultGetResponse, actor string) error {
+	scope := vaultScopeGet
+	if req.Destination != "" {
+		if !strings.HasPrefix(req.Destination, "compose:") || len(req.Destination) > 256 {
+			resp.Error = "invalid delivery destination"
+			return nil
+		}
+		scope += " " + req.Destination
+	}
+	resp.Error = s.withVault(actor, req.Project, req.Path, scope, func(v *vault.Vault) (string, error) {
+		sec, err := v.Get(req.Project, req.Path)
+		resp.NotFound = errors.Is(err, vault.ErrSecretNotFound)
+		if err != nil {
+			return audit.SecretAcquisitionFailed, err
 		}
 		resp.Value, resp.Meta = sec.Value, sec.Meta
-		return audit.SecretDelivered, nil
+		return audit.SecretAcquired, nil // placed in the reply; its transmission is not observed here
 	})
-	if err != nil {
-		resp.Error = err.Error()
-	}
 	return nil
 }
 
-// VaultSet is H2-D.6's agent-mediated local vault creation/modification. It reuses audit.ReleaseSecret's
-// Critical-operation contract (durable per-operation authorization, outcome accounting) for the write
-// direction too, rather than adding a second authorization primitive for the opposite direction of the same
-// sensitive boundary (decrypting and persisting the vault file).
+// VaultSet creates or overwrites one vault secret.
 func (s *AgentServer) VaultSet(req *api.VaultSetRequest, resp *api.VaultSetResponse) error {
-	v, err := vault.LoadDefault()
-	if err != nil {
-		resp.Error = err.Error()
-		return nil
-	}
-	err = audit.ReleaseSecret(context.Background(), "agent", req.Project, req.Path, func(context.Context) (string, error) {
-		if serr := v.Set(req.Project, req.Path, req.Value); serr != nil {
-			return audit.SecretDeliveryFailed, serr
-		}
-		return audit.SecretDelivered, nil
+	return s.vaultSet(req, resp, "agent")
+}
+
+func (s *AgentServer) vaultSet(req *api.VaultSetRequest, resp *api.VaultSetResponse, actor string) error {
+	resp.Error = s.withVault(actor, req.Project, req.Path, vaultScopeSet, func(v *vault.Vault) (string, error) {
+		return vaultWriteState(v.Set(req.Project, req.Path, req.Value))
 	})
-	if err != nil {
-		resp.Error = err.Error()
-	}
 	return nil
 }
 
-// VaultList is H2-D.6's agent-mediated vault metadata inspection: it discloses secret NAMES only, never a
-// value, so it is gated by the coarser secret-fetch admission check TriggerReconciliation also uses, not a
-// per-secret Release authorization. The vault storage format decrypts the whole project blob to list its keys
-// (pkg/vault has no per-secret encryption) -- a documented architectural limitation, not something this
-// change introduces or can resolve by itself; no value from that decryption ever leaves this function.
+// VaultDelete permanently removes one vault secret. It is a Critical data mutation, not a protective
+// operation: it is refused whenever new authorizations are refused.
+func (s *AgentServer) VaultDelete(req *api.VaultDeleteRequest, resp *api.VaultDeleteResponse) error {
+	return s.vaultDelete(req, resp, "agent")
+}
+
+func (s *AgentServer) vaultDelete(req *api.VaultDeleteRequest, resp *api.VaultDeleteResponse, actor string) error {
+	resp.Error = s.withVault(actor, req.Project, req.Path, vaultScopeDelete, func(v *vault.Vault) (string, error) {
+		err := v.Delete(req.Project, req.Path)
+		resp.NotFound = errors.Is(err, vault.ErrSecretNotFound)
+		resp.Uncertain = vault.IsCommitted(err)
+		return vaultWriteState(err)
+	})
+	return nil
+}
+
+// VaultList discloses the secret names of one project, never a value.
 func (s *AgentServer) VaultList(req *api.VaultListRequest, resp *api.VaultListResponse) error {
-	if err := audit.Admit(audit.AdmitSecretFetch); err != nil {
-		resp.Error = err.Error()
+	return s.vaultList(req, resp, "agent")
+}
+
+func (s *AgentServer) vaultList(req *api.VaultListRequest, resp *api.VaultListResponse, actor string) error {
+	if strings.TrimSpace(req.Project) == "" {
+		resp.Error = "project cannot be empty"
 		return nil
 	}
-	v, err := vault.LoadDefault()
-	if err != nil {
-		resp.Error = err.Error()
-		return nil
-	}
-	paths, err := v.List(req.Project)
-	if err != nil {
-		resp.Error = err.Error()
-		return nil
-	}
-	resp.Paths = paths
-	audit.Log(context.Background(), "vault_list", "agent", req.Project, "", "", "success")
+	resp.Error = s.withVault(actor, req.Project, vaultAllSecrets, vaultScopeList, func(v *vault.Vault) (string, error) {
+		paths, err := v.List(req.Project)
+		if err != nil {
+			return audit.SecretAcquisitionFailed, err
+		}
+		resp.Paths = paths
+		return audit.SecretAcquired, nil
+	})
 	return nil
 }
 
@@ -622,6 +753,13 @@ var ipcMethodTiers = map[string]ipcTier{
 	"VaultGet":  tierPrivileged,
 	"VaultSet":  tierPrivileged,
 	"VaultList": tierRestricted,
+	// Permanent data mutation (OD-D37): the same boundary as creation.
+	"VaultDelete": tierPrivileged,
+	// Writes into a caller-named container: root or the agent's own user only.
+	"InjectSecret": tierPrivileged,
+	// Central values and mutations (OD-D44): root or the agent's own user only.
+	"CentralGet":      tierPrivileged,
+	"CentralRollback": tierPrivileged,
 }
 
 // peerTier classifies an already-authenticated peer.
@@ -716,7 +854,7 @@ func (c *agentConn) VaultGet(req *api.VaultGetRequest, resp *api.VaultGetRespons
 	if err := c.authorize("VaultGet"); err != nil {
 		return err
 	}
-	return c.srv.VaultGet(req, resp)
+	return c.srv.vaultGet(req, resp, c.auditUser)
 }
 
 func (c *agentConn) VaultSet(req *api.VaultSetRequest, resp *api.VaultSetResponse) error {
@@ -724,7 +862,39 @@ func (c *agentConn) VaultSet(req *api.VaultSetRequest, resp *api.VaultSetRespons
 	if err := c.authorize("VaultSet"); err != nil {
 		return err
 	}
-	return c.srv.VaultSet(req, resp)
+	return c.srv.vaultSet(req, resp, c.auditUser)
+}
+
+func (c *agentConn) VaultDelete(req *api.VaultDeleteRequest, resp *api.VaultDeleteResponse) error {
+	defer audit.TrackProducer()()
+	if err := c.authorize("VaultDelete"); err != nil {
+		return err
+	}
+	return c.srv.vaultDelete(req, resp, c.auditUser)
+}
+
+func (c *agentConn) CentralGet(req *api.CentralGetRequest, resp *api.CentralGetResponse) error {
+	defer audit.TrackProducer()()
+	if err := c.authorize("CentralGet"); err != nil {
+		return err
+	}
+	return c.srv.centralGet(req, resp, c.auditUser)
+}
+
+func (c *agentConn) CentralRollback(req *api.CentralRollbackRequest, resp *api.CentralRollbackResponse) error {
+	defer audit.TrackProducer()()
+	if err := c.authorize("CentralRollback"); err != nil {
+		return err
+	}
+	return c.srv.centralRollback(req, resp, c.auditUser)
+}
+
+func (c *agentConn) InjectSecret(req *api.InjectRequest, resp *api.InjectResponse) error {
+	defer audit.TrackProducer()()
+	if err := c.authorize("InjectSecret"); err != nil {
+		return err
+	}
+	return c.srv.injectSecret(req, resp, c.auditUser)
 }
 
 func (c *agentConn) VaultList(req *api.VaultListRequest, resp *api.VaultListResponse) error {
@@ -732,7 +902,7 @@ func (c *agentConn) VaultList(req *api.VaultListRequest, resp *api.VaultListResp
 	if err := c.authorize("VaultList"); err != nil {
 		return err
 	}
-	return c.srv.VaultList(req, resp)
+	return c.srv.vaultList(req, resp, c.auditUser)
 }
 
 func (c *agentConn) GetSecret(req *api.AgentRequest, resp *api.AgentResponse) error {
@@ -770,6 +940,10 @@ func (c *agentConn) CheckProviderConnectivity(req *api.ProviderCheckRequest, res
 // is accepted (preserves ModeFunc's documented "not gated" meaning for callers, mainly tests, that pass it),
 // but the production caller must pass a real func so no live agent ever starts ungated by omission.
 func StartSocketServer(ctx context.Context, socketPath string, cache *SecretCache, store *providers.SecretStoreManager, logger *zap.Logger, cfg *config.Config, modeFunc func() auditgate.Mode) (*AgentServer, func(), error) {
+	// An IPC server without the audit-mode gate is not constructible: there is no ungated default.
+	if modeFunc == nil {
+		return nil, nil, errors.New("agent socket server requires the audit mode gate")
+	}
 	server := &AgentServer{
 		Cache:    cache,
 		Store:    store,
@@ -972,175 +1146,4 @@ func StartSocketServer(ctx context.Context, socketPath string, cache *SecretCach
 	}
 
 	return server, shutdownFn, nil
-}
-
-// ServeHTTP handles Docker V2 Secret Driver requests (POST /SecretDriver.Get)
-func (s *AgentServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	defer audit.TrackProducer()()
-	if r.Method != http.MethodPost || r.URL.Path != "/SecretDriver.Get" {
-		http.NotFound(w, r)
-		return
-	}
-
-	var req api.DockerV2SecretRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		s.Logger.Error("Failed to decode driver request", zap.Error(err))
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	s.Logger.Info("Docker Driver request", zap.String("name", req.Name))
-
-	// Attempt to get from cache or default provider
-	fetchReq := &api.AgentRequest{Secret: req.Name}
-	fetchResp := &api.AgentResponse{}
-
-	err := s.GetSecret(fetchReq, fetchResp)
-
-	resp := api.DockerV2SecretResponse{}
-	if err != nil || fetchResp.Error != "" {
-		errorMsg := "secret not found"
-		if err != nil {
-			errorMsg = err.Error()
-		} else if fetchResp.Error != "" {
-			errorMsg = fetchResp.Error
-		}
-		resp.Err = errorMsg
-	} else {
-		valBytes, _ := json.Marshal(fetchResp.Data)
-		resp.Value = valBytes
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(resp); err != nil {
-		s.Logger.Warn("Failed to encode driver response", zap.Error(err))
-	}
-}
-
-// driverPeerCheckedListener is H2-D.6's authentication boundary for the Docker V2 Secret Driver socket: every
-// connection is verified, before any HTTP request on it is processed, against the SAME peerAuthorized policy
-// the main IPC socket uses with no dso-group case (root, or this agent process's own UID -- the only
-// legitimate caller, dockerd, runs as root). A platform without peer credentials falls back to the
-// pre-existing 0600 filesystem-permission guard alone, exactly like the main socket's own fallback.
-type driverPeerCheckedListener struct {
-	net.Listener
-	selfUID int
-	logger  *zap.Logger
-}
-
-func (l *driverPeerCheckedListener) Accept() (net.Conn, error) {
-	for {
-		conn, err := l.Listener.Accept()
-		if err != nil {
-			return nil, err
-		}
-		peer, perr := readPeerIdentity(conn)
-		switch {
-		case errors.Is(perr, errPeerCredUnsupported):
-			l.logger.Warn("Driver socket: peer credential check unsupported on this platform; relying on socket file permissions")
-			return conn, nil
-		case perr != nil:
-			l.logger.Warn("Rejecting driver socket connection: cannot read peer credentials", zap.Error(perr))
-			_ = conn.Close()
-			continue
-		case !peerAuthorized(peer, l.selfUID, -1):
-			l.logger.Warn("Rejecting unauthorized driver socket connection",
-				zap.Int32("peer_pid", peer.pid), zap.Uint32("peer_uid", peer.uid))
-			_ = conn.Close()
-			continue
-		default:
-			return conn, nil
-		}
-	}
-}
-
-// StartDriverServer starts the Docker V2 Secret Driver HTTP server on a Unix
-// socket.
-//
-// CQ-C3: Serve() previously ran synchronously and blocked its caller until
-// process death, with no Shutdown path. It now starts serving in an internal
-// goroutine and returns immediately. The server is drained via http.Shutdown
-// when ctx is cancelled, and the returned shutdown function lets the caller
-// drain it explicitly on SIGTERM. The function returns only setup errors; a
-// post-startup serve error is logged.
-func StartDriverServer(ctx context.Context, socketPath string, cache *SecretCache, store *providers.SecretStoreManager, logger *zap.Logger, cfg *config.Config) (func(), error) {
-	server := &AgentServer{
-		Cache:  cache,
-		Store:  store,
-		Logger: logger,
-		Config: cfg,
-	}
-
-	if err := prepareSocketPath(socketPath, 0755); err != nil {
-		return nil, fmt.Errorf("failed to prepare driver socket path %s: %w", socketPath, err)
-	}
-
-	if _, err := os.Stat(socketPath); err == nil {
-		if err := os.Remove(socketPath); err != nil {
-			logger.Warn("Failed to remove existing driver socket", zap.String("path", socketPath), zap.Error(err))
-		}
-	}
-
-	logger.Info("Starting Docker Secret Driver socket", zap.String("path", socketPath))
-	listener, err := listenUnixRestricted(socketPath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to listen on driver socket %s: %w", socketPath, err)
-	}
-	// H2-D.6: the 0600 file permission below restricts which UID can even open the socket, but ServeHTTP
-	// itself called GetSecret directly with no further identity check -- an unauthenticated generic
-	// secret-fetch surface for any process sharing that UID. Wrap the listener with the SAME peer-credential
-	// check the main IPC socket uses (root or this process's own UID; no dso-group case, since the only
-	// legitimate caller is dockerd, which runs as root): every accepted connection is now verified before a
-	// single byte of HTTP is processed, on Linux. On a platform without peer credentials this falls back to
-	// the pre-existing filesystem-permission guard, exactly as the main socket does.
-	listener = &driverPeerCheckedListener{Listener: listener, selfUID: os.Getuid(), logger: logger}
-
-	// CRITICAL: Socket permissions MUST be restrictive (0600).
-	// If chmod fails, the socket may be world-readable, exposing secrets.
-	// Fail fast rather than silently operating with insecure permissions.
-	if err := os.Chmod(socketPath, 0600); err != nil {
-		_ = listener.Close()
-		logger.Error("FATAL: Failed to set driver socket permissions. Agent cannot start securely.",
-			zap.String("path", socketPath),
-			zap.Error(err))
-		return nil, fmt.Errorf("failed to secure driver socket permissions: %w", err)
-	}
-
-	httpServer := &http.Server{
-		Handler:           server,
-		ReadHeaderTimeout: 30 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       30 * time.Second,
-	}
-
-	// Serve in the background so the caller regains control immediately.
-	go func() {
-		if serveErr := httpServer.Serve(listener); serveErr != nil && serveErr != http.ErrServerClosed {
-			logger.Error("Docker Driver server error", zap.Error(serveErr))
-		}
-	}()
-
-	// Drain on context cancellation.
-	// #nosec G118 -- this goroutine only runs after ctx.Done(), so deriving the
-	// shutdown timeout from ctx would make it immediately Done too, giving
-	// Shutdown() zero grace period. A fresh Background() context is required.
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := httpServer.Shutdown(shutdownCtx); err != nil {
-			logger.Warn("Driver server shutdown error", zap.Error(err))
-		}
-	}()
-
-	shutdownFn := func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := httpServer.Shutdown(shutdownCtx); err != nil {
-			logger.Warn("Driver server shutdown error", zap.Error(err))
-		}
-	}
-
-	return shutdownFn, nil
 }

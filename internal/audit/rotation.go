@@ -144,6 +144,7 @@ func BeginRotation(ctx context.Context, spec RotationSpec) (context.Context, *Ro
 func beginGrant(ctx context.Context, r *Recorder, op Operation, secrets, dests []string, extendable bool, outcomeKind string) (context.Context, *RotationAuthorization, error) {
 	pctx, done := Producing(ctx)
 	submit := func(state string) {
+		countOutcome(strings.TrimSuffix(outcomeKind, "_outcome"), state)
 		r.enqueue(Event{Kind: outcomeKind, User: op.actor, Provider: op.provider, Secret: op.secret, Container: op.scope,
 			Status: state, OperationID: op.id}, true)
 	}

@@ -1,6 +1,13 @@
 
 # Central store backup and restore (Phase 2 Step 5.4)
 
+> **Milestone 1 update (OD-D49, OD-D50).** Where this document says a command migrates or binds a store when it
+> opens it, or that `backup` migrates or records an event in the store, it no longer applies. Only
+> `dso central migrate` migrates and only `dso central adopt` (or `init`) binds; ordinary commands refuse such a
+> store unchanged; `backup` leaves its source's schema, binding and records alone. Mutations and lifecycle
+> commands need a durable authorization in the DSO audit ledger and are offline-only. Current contract:
+> [troubleshooting runbook, section 3.10](operations/audit-and-delivery-troubleshooting.md).
+
 Status: **implemented in this milestone, as approved in
 `docs/reviews/2026-10-29-central-store-phase2-backup-restore-decision-resolution.md`**.
 Builds on `docs/central-store-m1.md` (key hierarchy, migration-time backup)

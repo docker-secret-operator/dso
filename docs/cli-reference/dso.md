@@ -41,7 +41,7 @@ dso [flags]
 
 * [dso agent](dso_agent.md)	 - Run the DSO background reconciliation engine
 * [dso apply](dso_apply.md)	 - Apply declarative secret configuration
-* [dso audit](dso_audit.md)	 - Inspect the agent's durable audit file
+* [dso audit](dso_audit.md)	 - Inspect and set up the agent's durable audit file
 * [dso bootstrap](dso_bootstrap.md)	 - Initialize DSO runtime environment
 * [dso central](dso_central.md)	 - Local administration of the central secrets store (experimental, local-only, no authentication)
 * [dso compose](dso_compose.md)	 - Wrapper around docker compose that injects secrets
@@ -59,7 +59,7 @@ dso [flags]
 * [dso logs](dso_logs.md)	 - View DSO agent logs
 * [dso migrate](dso_migrate.md)	 - Migrate an existing .env + Compose project to DSO-managed secrets
 * [dso notifications](dso_notifications.md)	 - Manage rotation-event notification destinations
-* [dso recovery](dso_recovery.md)	 - Inspect unresolved rotation recovery records (read-only)
+* [dso recovery](dso_recovery.md)	 - Inspect unresolved rotation recovery records, and safely interrupt one
 * [dso repair](dso_repair.md)	 - Repair DSO host state that diagnostics reported as wrong
 * [dso rotate](dso_rotate.md)	 - Rotate one secret now through the running agent
 * [dso secret](dso_secret.md)	 - Manage DSO Native Vault secrets

@@ -280,7 +280,7 @@ No deadlock, goroutine leak or unbounded queue was **confirmed** in this assessm
 |---|---|---|
 | Docker Integration (S1–S3) | **pass** | `TestS1_ComposeServiceAdoption`, `TestS2_EnvSecretInjection`, `TestS3_RotationStrategies/{rolling,restart,signal}` |
 | Per-Package Coverage | pass | — |
-| Build & Test | fail | generated CLI docs drift (missing `dso system doctor` entry) |
+| Build & Test | fail | generated CLI docs drift (missing `docker dso system doctor` entry) |
 | CLI Guard | fail | legacy-command pattern matches in docs |
 | Lint | fail | errcheck in `internal/centralsvc/activestate_test.go` (many) |
 | Security Scan | fail | gosec findings (central lock / restore code) |

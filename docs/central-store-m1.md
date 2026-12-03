@@ -1,5 +1,12 @@
 # Central store — Milestone 1 (persistent storage and key management)
 
+> **Milestone 1 update (OD-D49, OD-D50).** Where this document says a command migrates or binds a store when it
+> opens it, or that `backup` migrates or records an event in the store, it no longer applies. Only
+> `dso central migrate` migrates and only `dso central adopt` (or `init`) binds; ordinary commands refuse such a
+> store unchanged; `backup` leaves its source's schema, binding and records alone. Mutations and lifecycle
+> commands need a durable authorization in the DSO audit ledger and are offline-only. Current contract:
+> [troubleshooting runbook, section 3.10](operations/audit-and-delivery-troubleshooting.md).
+
 Status: **experimental, local-only, not production-ready.** M1 provides a
 durable, encrypted, versioned secret store and the key-management primitives
 under it. It has **no network API, no authentication and no authorization
@@ -662,8 +669,7 @@ The eleven ordinary commands and `backup` run `requireExistingDatabase`, then
   `-wal` stayed byte-identical and the `-shm` still existed.
 * A damaged `-wal` looks like missing data; it is reported as inconclusive, never as
   "not initialized".
-* `backup` of a valid legacy schema-1 database still performs the migration and
-  creates a `.pre-migration` copy, as before.
+* `backup` of a valid legacy schema-1 database copies it as it is, without migrating it.
 * `restore` is not protected by the initialization check (see above) and can
   migrate an unusual active file before taking its safety snapshot; flagged as a
   separate potential follow-up.

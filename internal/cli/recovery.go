@@ -66,7 +66,7 @@ restart. It is root-only, protective (it only ever restores the original or
 recognizes an already-complete state; it never delivers a new secret), and an
 ambiguous result is reported as unresolved, never as a successful rollback.` + recoveryExitHelp,
 	}
-	cmd.AddCommand(newRecoveryListCmd(), newRecoveryExplainCmd(), newRecoveryInterruptCmd())
+	cmd.AddCommand(newRecoveryStatusCmd(), newRecoveryListCmd(), newRecoveryExplainCmd(), newRecoveryInterruptCmd())
 	return cmd
 }
 
@@ -88,6 +88,14 @@ recognize the operation as already complete, or -- when ownership, journal
 provenance or live routing cannot be positively established -- leave the
 record unchanged and report it unresolved. This command never reports an
 unresolved outcome as a successful rollback.
+
+For an operation that is still executing, the request is a cooperative
+cancellation (OD-D47): the next forward step is refused, cleanup and protective
+rollback still run, and nothing in flight is forcibly stopped. Secret
+acquisition before an operation ID exists, gate redelivery and local 'up' cannot
+be interrupted this way; a restart already in health verification may finish it
+before settling. Cancellation is not a rollback, and an unknown outcome needs
+reconciliation.
 
 Exit status:
   0   resolved: a safe end state was established (or the record was already
@@ -117,6 +125,9 @@ Exit status:
 			if !resp.Found {
 				_, _ = fmt.Fprintf(out, "No record found for %q.\n", rotationID)
 				return &exitCodeError{exitRecoveryNotFound, fmt.Errorf("no such record: %s", rotationID)}
+			}
+			if resp.Cancelled {
+				_, _ = fmt.Fprintf(out, "Cancellation accepted: %s\n", resp.Reason)
 			}
 			if resp.Resolved {
 				_, _ = fmt.Fprintf(out, "Resolved. status=%s operation_state=%s\n", resp.Status, resp.OperationState)

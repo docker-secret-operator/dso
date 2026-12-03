@@ -106,6 +106,16 @@ type dirHandle struct {
 	// fault is an instance-local test seam consulted before each step of a state-file operation
 	// (nil in production); returning errCrash stops the operation exactly there.
 	fault func(step string) error
+	// lockFault is the same kind of seam for the lock-file open sequence, kept separate so it does
+	// not appear in the durability step order observed through fault.
+	lockFault func(step string) error
+}
+
+func (h *dirHandle) lockHit(step string) error {
+	if h.lockFault != nil {
+		return h.lockFault(step)
+	}
+	return nil
 }
 
 // openDirHandle opens dir without following a final symlink, applies dirPolicy to the OPEN
@@ -209,7 +219,7 @@ func (h *dirHandle) samePathAt(name string, want fileID) error {
 // elsewhere is ErrAuditLocked. It returns the lock file and its identity.
 func acquireOwnershipAt(h *dirHandle) (*os.File, fileID, error) {
 	path := filepath.Join(h.path, lockFileName)
-	f, err := h.openAt(lockFileName, os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := openLockFileAt(h)
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) {
 			return nil, fileID{}, fmt.Errorf("%w: %s is a symbolic link", ErrAuditUnsafePath, path)
@@ -233,6 +243,33 @@ func acquireOwnershipAt(h *dirHandle) (*os.File, fileID, error) {
 		return nil, fileID{}, err
 	}
 	return f, id, nil
+}
+
+// openLockFileAt opens audit.lock, creating it only exclusively. Concurrent non-exclusive O_CREAT
+// opens of one name can fail with ENOENT on macOS, so the sequence is: open the existing file;
+// when absent, create it with O_EXCL; when another contender created it first, open that one. The
+// lock file is never unlinked, so a third failure means something removed it: that is reported as
+// interference, without retrying and without recreating it.
+func openLockFileAt(h *dirHandle) (*os.File, error) {
+	f, err := h.openAt(lockFileName, os.O_RDWR, 0)
+	if !errors.Is(err, unix.ENOENT) {
+		return f, err
+	}
+	if err := h.lockHit("lock_create"); err != nil {
+		return nil, err
+	}
+	f, err = h.openAt(lockFileName, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if !errors.Is(err, unix.EEXIST) {
+		return f, err
+	}
+	if err := h.lockHit("lock_reopen"); err != nil {
+		return nil, err
+	}
+	f, err = h.openAt(lockFileName, os.O_RDWR, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return nil, fmt.Errorf("%w: %s disappeared while being opened", ErrAuditInterference, lockFileName)
+	}
+	return f, err
 }
 
 // acquireOwnership is acquireOwnershipAt for a directory path, releasing its own directory handle

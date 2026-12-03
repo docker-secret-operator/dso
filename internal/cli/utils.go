@@ -195,7 +195,7 @@ func newSystemDoctorCmd() *cobra.Command {
 	cmd.Short = "Deprecated alias of 'dso doctor'"
 	cmd.Long = "Deprecated: use 'docker dso doctor'. This alias runs exactly the same checks.\n\n" + cmd.Long
 	cmd.PreRun = func(c *cobra.Command, _ []string) {
-		_, _ = fmt.Fprintln(c.ErrOrStderr(), "Note: 'dso system doctor' is deprecated; use 'dso doctor' (identical checks).")
+		_, _ = fmt.Fprintln(c.ErrOrStderr(), "Note: 'docker dso system doctor' is deprecated; use 'dso doctor' (identical checks).")
 	}
 	return cmd
 }

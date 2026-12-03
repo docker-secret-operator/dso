@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/docker-secret-operator/dso/pkg/vault"
 	"net"
 	"os"
 	"os/signal"
@@ -19,7 +20,6 @@ import (
 	"github.com/docker-secret-operator/dso/internal/core"
 	"github.com/docker-secret-operator/dso/internal/resolver"
 	dsoConfig "github.com/docker-secret-operator/dso/pkg/config"
-	"github.com/docker-secret-operator/dso/pkg/vault"
 	"github.com/docker/docker/client"
 	"github.com/spf13/cobra"
 	"go.uber.org/zap"
@@ -160,6 +160,16 @@ func warnMixedModeOnce(cloudFile string) {
 	})
 }
 
+// The Docker endpoint and the Compose execution of local 'up'. Variables so that integration tests can run the
+// whole command against fakes; they sit after every authorization and change none.
+var (
+	newLocalDockerClient = func() (*client.Client, error) {
+		return client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	}
+	runComposeStdin = core.RunComposeUpStdin
+	deliveryWait    = 30 * time.Second
+)
+
 func getProjectName(args []string) string {
 	for i, arg := range args {
 		if arg == "-p" || arg == "--project-name" {
@@ -187,7 +197,7 @@ func NewUpCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:                "up [args...]",
 		Short:              "Deploy a stack and automatically start the DSO agent",
-		Long:               "The 'up' command is the primary entrypoint for DSO. It performs a Docker Compose deployment with secure secret injection.\n\nDSO defaults to Cloud Mode (requires systemd/root configuration). Local Mode is available as an optional developer add-on by running 'docker dso init' or passing '--mode=local'.",
+		Long:               "The 'up' command is the primary entrypoint for DSO. It performs a Docker Compose deployment with secure secret injection.\n\nIn local mode, success means every initial container of each service with dsofile:// secrets received them; delivery to containers created or recreated later is not provided.\n\nDSO defaults to Cloud Mode (requires systemd/root configuration). Local Mode is available as an optional developer add-on by running 'docker dso init' or passing '--mode=local'.",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			composeFile := ""
@@ -294,31 +304,33 @@ func NewUpCmd() *cobra.Command {
 				sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 				defer stopSignals()
 
-				// H2-D.6: this process is about to run its own in-process agent (agent.NewAgent below), so it
-				// must establish its own durable audit writer first -- the SAME foundation the dso-agent
-				// systemd service establishes (startAuditFoundation, internal/cli/agent.go), at the SAME
-				// ledger path. If a separate dso-agent is already running against that ledger, this correctly
-				// refuses (ownership conflict) rather than risking two writers.
-				auditPath := agent.DurableAuditPath()
-				if testDurableAuditPath != nil {
-					auditPath = testDurableAuditPath()
-				}
-				_, auditTeardown, aerr := startAuditFoundation(zap.NewNop(), auditgate.Config{LedgerPath: auditPath})
-				if aerr != nil {
-					return fmt.Errorf("durable audit ownership is required for local vault operations: %w", aerr)
-				}
-				defer auditTeardown()
-
-				if err := requireLocalSecretUse(sigCtx); err != nil {
+				// OD-D41: a running agent is the audit writer and authorizes every secret and delivery. With no
+				// agent socket this process takes exclusive ownership of the ledger itself, before touching the
+				// vault; a ledger owned by another process refuses.
+				projectName := getProjectName(dockerArgs)
+				agentClient, err := runningAgent()
+				if err != nil {
 					return err
 				}
-				v, err := vault.LoadDefault()
-				if err != nil {
-					return fmt.Errorf("loading native vault: %w", err)
+				var v *vault.Vault
+				if agentClient != nil {
+					defer func() { _ = agentClient.Close() }()
+					if err := requireAgentDocker(); err != nil {
+						return err
+					}
+				} else {
+					_, auditTeardown, aerr := startAuditFoundation(zap.NewNop(), auditgate.Config{LedgerPath: localAuditPath()})
+					if aerr != nil {
+						return fmt.Errorf("durable audit ownership is required for local vault operations: %w", aerr)
+					}
+					defer auditTeardown()
+					if v, err = openLocalVault(sigCtx, "vault:up", projectName, false); err != nil {
+						return fmt.Errorf("loading native vault: %w", err)
+					}
 				}
 
 				fmt.Println("🚀 Starting DSO agent...")
-				cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+				cli, err := newLocalDockerClient()
 				if err != nil {
 					return fmt.Errorf("connecting to Docker API: %w", err)
 				}
@@ -333,22 +345,48 @@ func NewUpCmd() *cobra.Command {
 					return fmt.Errorf("parsing YAML AST: %w", err)
 				}
 
-				projectName := getProjectName(dockerArgs)
 				resolveCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				mutatedRoot, seed, err := resolver.ResolveCompose(resolveCtx, cli, &root, v, projectName)
+				var mutatedRoot *yaml.Node
+				var seed *resolver.AgentSeed
+				if agentClient != nil {
+					mutatedRoot, seed, err = resolver.ResolveComposeFrom(resolveCtx, cli, &root, agentSecrets(agentClient), projectName)
+				} else {
+					mutatedRoot, seed, err = resolver.ResolveCompose(resolveCtx, cli, &root, v, projectName)
+				}
 				cancel()
 				if err != nil {
 					return fmt.Errorf("resolving compose secrets: %w", err)
 				}
 
+				// OD-D51: establish the expected initial containers before anything runs; refuse what cannot be
+				// established.
+				expected, err := expectedReplicas(&root, seed, dockerArgs)
+				if err != nil {
+					return err
+				}
+
 				agentDaemon := agent.NewAgent(cli)
+				agentDaemon.ExpectReplicas(expected)
+				if agentClient != nil {
+					agentDaemon.SetDeliverer(agentDeliverer(agentClient))
+				}
 				agentDaemon.GetCache().Seed(seed)
 
 				ctx, cancel := context.WithCancel(context.Background())
-				defer cancel()
+				agentDone := make(chan struct{})
+				// Before the audit writer or agent client is released, the in-process agent has stopped.
+				defer func() {
+					cancel()
+					select {
+					case <-agentDone:
+					case <-time.After(15 * time.Second):
+						fmt.Fprintln(os.Stderr, "Warning: the delivery agent did not stop in time")
+					}
+				}()
 
 				go func() {
-					if err := agentDaemon.Start(ctx); err != nil {
+					defer close(agentDone)
+					if err := agentDaemon.Start(ctx); err != nil && !errors.Is(err, context.Canceled) {
 						fmt.Fprintf(os.Stderr, "Agent error: %v\n", err)
 					}
 				}()
@@ -382,7 +420,7 @@ func NewUpCmd() *cobra.Command {
 				// with `-f -` compose cannot derive them from a file path, and
 				// relative bind mounts, build contexts, .env and env_file must
 				// resolve against the directory of the ORIGINAL compose file.
-				if err := core.RunComposeUpStdin(sigCtx, resolved.Bytes(), core.ComposeStdinOptions{
+				if err := runComposeStdin(sigCtx, resolved.Bytes(), core.ComposeStdinOptions{
 					ProjectName: projectName,
 					ProjectDir:  filepath.Dir(absCompose),
 					Args:        dockerArgs,
@@ -390,6 +428,16 @@ func NewUpCmd() *cobra.Command {
 					Stderr:      os.Stderr,
 				}); err != nil {
 					return fmt.Errorf("docker compose failed: %w", err)
+				}
+				// 'up' succeeds only when every expected initial container received its file secrets. The in-process
+				// agent stops afterwards: containers created later are not covered.
+				if len(expected) > 0 {
+					waitCtx, stopWait := context.WithTimeout(sigCtx, deliveryWait)
+					defer stopWait()
+					if err := agentDaemon.AwaitInitialDeliveries(waitCtx, seed.ProjectName, expected); err != nil {
+						return err
+					}
+					fmt.Println("[DSO] File secrets delivered to the initial containers. Containers created or recreated later get none: run 'docker dso up' again.")
 				}
 			}
 			return nil

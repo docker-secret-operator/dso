@@ -280,6 +280,7 @@ type Config struct {
 	Notifications NotificationsConfig       `yaml:"notifications,omitempty"`
 	WebUI         WebUIConfig               `yaml:"webui,omitempty"`
 	Secrets       []SecretMapping           `yaml:"secrets"`
+	Central       CentralConfig             `yaml:"central,omitempty"`
 
 	// Legacy fields for backward compatibility detection
 	LegacyProvider string            `yaml:"provider,omitempty"`
@@ -449,6 +450,9 @@ func validateNativeProvider(name string, prov ProviderConfig) error {
 }
 
 func (c *Config) Validate() error {
+	if err := c.Central.validate(); err != nil {
+		return err
+	}
 	if d := c.Agent.Audit.Durable; d != "" && d != AuditDurableRequired {
 		return fmt.Errorf("invalid agent.audit.durable: %q (the only supported value is %q)", d, AuditDurableRequired)
 	}

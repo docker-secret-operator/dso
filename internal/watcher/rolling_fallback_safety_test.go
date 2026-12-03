@@ -24,7 +24,6 @@ import (
 	"github.com/docker/docker/api/types/container"
 
 	"github.com/docker-secret-operator/dso/internal/rotation"
-	dsoConfig "github.com/docker-secret-operator/dso/pkg/config"
 )
 
 // rollingFake is a fake Docker daemon for TriggerReload's rolling branch on
@@ -67,6 +66,7 @@ func (f *rollingFake) addContainer(id, name, project, service string) {
 		"com.docker.compose.project": project,
 		"com.docker.compose.service": service,
 	}
+	composeEnv(&in, "X", "Y")
 	f.bodies[id], _ = json.Marshal(in)
 }
 
@@ -162,7 +162,7 @@ func (f *rollingFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func newRollingFakeController(t *testing.T, f *rollingFake) *ReloaderController {
 	t.Helper()
 	r := newMockController(t, f)
-	r.Config = &dsoConfig.Config{}
+	withComposeMappings(r, "X", "Y")
 	r.Targets.Store("c1", &TargetContainer{ID: "c1", Strategy: "rolling", Secrets: []string{"X", "Y"}})
 	return r
 }

@@ -92,6 +92,30 @@ jobs:
             ./internal/testing/
           echo "✅ Stability tests passed"
 
+  # ── Synthetic security qualification (mandatory, never skipped) ──────────
+  security-qualification:
+    name: Security Qualification (synthetic)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download modules (the qualification itself runs without network)
+        run: go mod download
+
+      - name: Allow unprivileged user namespaces on this ephemeral runner
+        # Needed by the isolated runner only. If it cannot be set, the next step fails explicitly.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: Run mandatory synthetic security qualification
+        run: make test-security-qualification
+
   # ── Lint ──────────────────────────────────────────────────────────────────
   lint:
     name: Lint

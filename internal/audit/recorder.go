@@ -291,9 +291,9 @@ func cloneEvent(ev Event) Event {
 }
 
 func (r *Recorder) setDepths() {
-	r.dCrit.Store(int32(len(r.crit)))
-	r.dProt.Store(int32(len(r.prot)))
-	r.dBg.Store(int32(len(r.bg)))
+	r.dCrit.Store(int32(len(r.crit))) // #nosec G115 -- queue appends are capped at their capacity, at most MaxQueueCap (4096)
+	r.dProt.Store(int32(len(r.prot))) // #nosec G115 -- queue appends are capped at their capacity, at most MaxQueueCap (4096)
+	r.dBg.Store(int32(len(r.bg)))     // #nosec G115 -- queue appends are capped at their capacity, at most MaxQueueCap (4096)
 }
 
 func (r *Recorder) signal() {
@@ -333,7 +333,6 @@ func (r *Recorder) popLocked() *request {
 		}
 		if req.sync && !r.clock().Before(req.deadline) {
 			req.st = stCancelled
-			req.res <- notStarted(ReasonDeadlineExpired)
 			if req.telemetry {
 				r.dropTelemetryLocked()
 			}
@@ -341,6 +340,8 @@ func (r *Recorder) popLocked() *request {
 			r.cExpiredQueued.Add(1)
 			r.record(ReasonDeadlineExpired, req.class, "expired_queued")
 			r.setDepths()
+			// published last: whoever receives the result also sees it accounted
+			req.res <- notStarted(ReasonDeadlineExpired)
 			continue
 		}
 		req.st = stInFlight

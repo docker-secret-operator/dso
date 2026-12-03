@@ -4,24 +4,23 @@ import (
 	"context"
 	"fmt"
 	"path"
-	"regexp"
 	"strings"
 	"time"
 
+	"github.com/docker-secret-operator/dso/internal/audit"
+	"github.com/docker-secret-operator/dso/internal/auditgate"
 	"github.com/docker-secret-operator/dso/internal/injector"
 	"github.com/docker-secret-operator/dso/internal/util"
+	"github.com/docker-secret-operator/dso/pkg/api"
 	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/mount"
 	"github.com/docker/docker/client"
 	"github.com/spf13/cobra"
+	"go.uber.org/zap"
 )
 
 // defaultInjectDir is the tmpfs directory DSO mounts for file secrets
 // (SECURITY.md "File Injection"); it is the default --mount.
 const defaultInjectDir = "/run/secrets/dso"
-
-// injectNameRe is the file-name alphabet shared with internal/injector.
-var injectNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 // InjectOptions holds flags for the inject command
 type InjectOptions struct {
@@ -126,7 +125,26 @@ func injectCommand(cmd *cobra.Command, args []string) error {
 		injectOpts.Value = v
 	}
 
-	// 3. Connect to Docker
+	// 3. A running agent owns the audit ledger: it performs the delivery. Standalone otherwise.
+	agentClient, err := runningAgent()
+	if err != nil {
+		return err
+	}
+	if agentClient != nil {
+		defer func() { _ = agentClient.Close() }()
+		if err := requireAgentDocker(); err != nil {
+			return err
+		}
+		id, err := agentInject(agentClient, &api.InjectRequest{Container: injectOpts.Container, Mount: injectOpts.Mount,
+			Name: injectOpts.Secret, Value: injectOpts.Value})
+		if err != nil {
+			return fmt.Errorf("injection failed: %w", err)
+		}
+		fmt.Printf("✓ Secret '%s' injected into container %s through the agent\n", injectOpts.Secret, util.ShortID(id))
+		return nil
+	}
+
+	// Connect to Docker
 	fmt.Printf("[DSO] Connecting to Docker...\n")
 	dockerClient, err := client.NewClientWithOpts(
 		client.FromEnv,
@@ -161,8 +179,7 @@ func injectCommand(cmd *cobra.Command, args []string) error {
 		injectOpts.Secret: injectOpts.Value,
 	}
 
-	if err := injector.InjectFilesWithOptions(ctx, dockerClient, containerID, secretData, 0, 0,
-		injector.Options{Dir: injectOpts.Mount, RequireTmpfs: true}); err != nil {
+	if err := deliverInjected(ctx, dockerClient, containerID, injectOpts.Mount, injectOpts.Secret, secretData); err != nil {
 		return fmt.Errorf("injection failed: %w", err)
 	}
 
@@ -184,17 +201,35 @@ func injectCommand(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// validateInjectDestination rejects an unsafe directory or file name before any
-// Docker call. The name must be a plain file name: nothing is silently reduced
-// to its base name.
-func validateInjectDestination(dir, name string) error {
-	if !path.IsAbs(dir) || path.Clean(dir) != dir || dir == "/" || strings.ContainsRune(dir, 0) {
-		return fmt.Errorf("invalid --mount %q: must be an absolute, clean, non-root directory", dir)
+// deliverInjected writes the operator-supplied value under a durable delivery authorization for exactly
+// this container and file. Like local-mode 'up' and 'migrate', the command establishes its own audit writer
+// on the agent's ledger, so it is refused while an agent owns that ledger; there is no unaudited fallback.
+// A failed write may have partly happened: it is recorded as unknown and never retried.
+func deliverInjected(ctx context.Context, cli *client.Client, containerID, mount, name string, data map[string]string) error {
+	_, teardown, err := startAuditFoundation(zap.NewNop(), auditgate.Config{LedgerPath: localAuditPath()})
+	if err != nil {
+		return fmt.Errorf("durable audit ownership is required for secret injection: %w", err)
 	}
-	if name == "." || name == ".." || !injectNameRe.MatchString(name) {
-		return fmt.Errorf("invalid --secret %q: use a plain file name (letters, digits, '.', '_', '-'; no path separators)", name)
+	defer teardown()
+
+	ctx, grant, err := audit.BeginDelivery(ctx, audit.DeliverySpec{
+		Actor: localActor(), Provider: "operator-supplied", Secrets: []string{path.Join(mount, name)}, Destination: containerID})
+	if err != nil {
+		return err
 	}
+	state := audit.RotationUnknown
+	defer func() { grant.Finish(state) }()
+	if err := injector.InjectFilesWithOptions(ctx, cli, containerID, data, 0, 0,
+		injector.Options{Dir: mount, RequireTmpfs: true}); err != nil {
+		return err
+	}
+	state = audit.RotationCommitted
 	return nil
+}
+
+// validateInjectDestination rejects an unsafe directory or file name before any Docker or agent call.
+func validateInjectDestination(dir, name string) error {
+	return injector.ValidateDestination(dir, name)
 }
 
 // inspectInjectTarget resolves the container with a single inspect (Docker
@@ -214,47 +249,9 @@ func inspectInjectTarget(dockerClient *client.Client, containerRef string) (cont
 	return inspect, nil
 }
 
-// checkInjectTarget refuses unless the container is running and dir lies inside
-// a tmpfs mount declared in its configuration. The deepest declared mount that
-// covers dir decides (a bind or volume nested under a tmpfs wins and refuses).
-// The in-container /proc/mounts check in the injector remains the authority;
-// this gate fails early and never lets a stopped container or an undeclared
-// directory reach the exec.
+// checkInjectTarget is the shared target gate (also applied by the agent).
 func checkInjectTarget(in container.InspectResponse, dir string) error {
-	if in.ContainerJSONBase == nil || in.State == nil {
-		return fmt.Errorf("container state is unavailable")
-	}
-	if !in.State.Running || in.State.Paused || in.State.Restarting {
-		return fmt.Errorf("container is not running (status %q); secrets are delivered only to a running container's tmpfs, never to the writable layer of a stopped one", in.State.Status)
-	}
-	best, bestTmpfs := -1, false
-	consider := func(dest string, isTmpfs bool) {
-		dest = path.Clean(dest)
-		if dest == dir || dest == "/" || strings.HasPrefix(dir, dest+"/") {
-			if len(dest) > best {
-				best, bestTmpfs = len(dest), isTmpfs
-			}
-		}
-	}
-	if in.HostConfig != nil {
-		for dest := range in.HostConfig.Tmpfs {
-			consider(dest, true)
-		}
-	}
-	for _, m := range in.Mounts {
-		consider(m.Destination, m.Type == mount.TypeTmpfs)
-	}
-	if !bestTmpfs {
-		return fmt.Errorf("%s is not inside a tmpfs mount of this container (found: %s); refusing to write plaintext to a persistent filesystem. Mount a tmpfs there (for example tmpfs: [%s] in the service definition) and recreate the container", dir, describeInjectCover(best), defaultInjectDir)
-	}
-	return nil
-}
-
-func describeInjectCover(best int) string {
-	if best < 0 {
-		return "no declared mount, so the container's writable layer"
-	}
-	return "a non-tmpfs mount"
+	return injector.CheckTarget(in, dir)
 }
 
 // verifySecretInjection checks if the secret file exists in the container with retry logic

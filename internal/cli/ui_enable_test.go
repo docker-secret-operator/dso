@@ -782,7 +782,7 @@ func TestEnable_OnlyTheAgentIsEverRestarted_ViaTheExistingMechanism(t *testing.T
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(src), `exec.Command("systemctl", "restart", "dso-agent")`) {
-		t.Fatal("the shared restart implementation must restart only dso-agent")
+		t.Fatal("the shared restart implementation must restart only the dso-agent service")
 	}
 	if defaultUIMutateEnv(NewUICmd(), "").restart == nil {
 		t.Fatal("restart must be wired")

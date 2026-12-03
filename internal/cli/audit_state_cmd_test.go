@@ -112,8 +112,8 @@ func TestAuditInit_Command(t *testing.T) {
 			t.Fatal(name, out, code)
 		}
 	}
-	if n := len(NewAuditCmd().Commands()); n != 4 {
-		t.Fatalf("expected verify, export, init and adopt, got %d", n)
+	if n := len(NewAuditCmd().Commands()); n != 9 {
+		t.Fatalf("expected verify, export, init, adopt, incident, ack, status, evidence and activate-v2, got %d", n)
 	}
 }
 

@@ -134,6 +134,7 @@ func TestRunMigrate_InteractiveDecline_NoMutation(t *testing.T) {
 
 func TestRunMigrate_Confirm_PerformsMigration(t *testing.T) {
 	dir := setupIsolatedProject(t, "basic")
+	requireAuthorizingLedger(t, testDurableAuditPath())
 
 	// Capture the working copy's content *before* migrating -- not the
 	// checked-in testdata fixture, since the test process has already
@@ -255,6 +256,7 @@ func TestRunMigrate_RealHomeDirectoryNeverTouched(t *testing.T) {
 	before := snapshotDir(t, realDSODir)
 
 	setupIsolatedProject(t, "basic")
+	requireAuthorizingLedger(t, testDurableAuditPath())
 	isolatedHome := os.Getenv("HOME")
 	if isolatedHome == "" || isolatedHome == realHome {
 		t.Fatal("test setup did not actually isolate HOME -- refusing to run a mutating migration")

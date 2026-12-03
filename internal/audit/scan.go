@@ -121,7 +121,7 @@ func scanWith(path string, midway func(), wrap func(io.Reader) io.Reader) (ScanR
 	if err != nil {
 		return rep, err
 	}
-	var src io.Reader = io.LimitReader(f, before.size)
+	var src = io.LimitReader(f, before.size)
 	if wrap != nil {
 		src = wrap(src)
 	}

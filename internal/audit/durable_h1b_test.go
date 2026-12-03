@@ -121,13 +121,6 @@ func interferences() []interference {
 	}
 }
 
-func requireInterference(t *testing.T, err error) {
-	t.Helper()
-	if !errors.Is(err, ErrAuditBroken) && !errors.Is(err, ErrAuditInterference) {
-		t.Fatalf("want an interference/broken error, got %v", err)
-	}
-}
-
 // ---- post-sync verification ----------------------------------------------------------------------
 
 func TestH1B_PostSyncInterferenceIsNeverSuccessAndNeverRolledBack(t *testing.T) {
@@ -484,7 +477,7 @@ func TestH1B_OptionsAreValidated(t *testing.T) {
 	must(t, d.Close())
 	d2, err := testOpen(p)
 	must(t, err)
-	defer d2.Close()
+	defer func() { _ = d2.Close() }()
 	if d2.interval != DefaultVerifyInterval || DefaultVerifyInterval != 5*time.Second {
 		t.Fatalf("default interval %v", d2.interval)
 	}

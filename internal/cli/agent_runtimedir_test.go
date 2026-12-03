@@ -151,12 +151,11 @@ func TestAgentRuntimeDirIsEstablishedBeforeAnythingUsesIt(t *testing.T) {
 	if !ok {
 		t.Fatal("NewAgentCmd never calls establishAgentRuntimeDir")
 	}
-	// trigger engine, IPC socket, Docker driver socket, and (through the REST
+	// trigger engine, IPC socket, and (through the REST
 	// server) the event store.
 	for _, name := range []string{
 		"agent.NewTriggerEngine",
 		"agent.StartSocketServer",
-		"agent.StartDriverServer",
 		"server.StartRESTServerSupervised",
 	} {
 		pos, found := calls[name]
@@ -176,7 +175,6 @@ func TestAgentRuntimeDirIsEstablishedBeforeAnythingUsesIt(t *testing.T) {
 func TestAllAgentStartupPathsGoThroughTheEnforcement(t *testing.T) {
 	targets := map[string]bool{
 		"StartSocketServer":         true,
-		"StartDriverServer":         true,
 		"StartRESTServer":           true,
 		"StartRESTServerSupervised": true,
 		"NewTriggerEngine":          true,
@@ -235,7 +233,6 @@ func TestAllAgentStartupPathsGoThroughTheEnforcement(t *testing.T) {
 
 	want := map[string][]string{
 		"StartSocketServer":         {"internal/cli/agent.go:NewAgentCmd"},
-		"StartDriverServer":         {"internal/cli/agent.go:NewAgentCmd"},
 		"NewTriggerEngine":          {"internal/cli/agent.go:NewAgentCmd"},
 		"StartRESTServerSupervised": {"internal/cli/agent.go:NewAgentCmd", "internal/server/rest.go:StartRESTServer"},
 		"NewEventStore":             {"internal/server/rest.go:StartRESTServerSupervised"},

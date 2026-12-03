@@ -65,6 +65,9 @@ func (s *Service) verifyOrCreateBinding(ctx context.Context) error {
 	}
 	switch state.parts {
 	case 0:
+		if s.NoAdopt {
+			return fmt.Errorf("%w: the store has no complete key binding; a request never adopts storage", ErrSchemaNotCurrent)
+		}
 		if err := s.createBinding(ctx); err != nil {
 			return err
 		}

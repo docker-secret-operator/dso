@@ -419,6 +419,11 @@ type StateTracker struct {
 	// one is working on them. The operation guard treats such a record as an
 	// unresolved operation until recovery resolves it.
 	inherited map[string]bool
+	// loaded holds the identities of the records read from disk when this tracker was opened, whatever
+	// their status: no worker of this process owns them. Written only by loadStates.
+	loaded map[string]bool
+	// active holds the operations this process is executing, for cooperative cancellation.
+	active operationRegistry
 
 	// migrationLegacy holds the exact bytes of a legacy-shaped rotations.json until
 	// the migrated file has replaced it (see backupLegacyJournal).
@@ -521,6 +526,28 @@ func (st *StateTracker) lookupErr(rotationID string) error {
 		}
 	}
 	return fmt.Errorf("%w: %q", ErrRotationNotFound, rotationID)
+}
+
+// loadedAtStartup reports whether rotationID was read from disk when this tracker was opened.
+func (st *StateTracker) loadedAtStartup(rotationID string) bool {
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	return st.loaded[rotationID]
+}
+
+// ReconciliationRequired counts records that need an operator. ok is false when the tracker is busy
+// persisting: a metrics scrape must not wait for storage.
+func (st *StateTracker) ReconciliationRequired() (n int, ok bool) {
+	if !st.mu.TryRLock() {
+		return 0, false
+	}
+	defer st.mu.RUnlock()
+	for _, r := range st.states {
+		if r.Status == "critical_error" {
+			n++
+		}
+	}
+	return n, true
 }
 
 // recordByID returns a copy of the record of rotationID, or nil (also nil when the
@@ -1261,6 +1288,10 @@ func (st *StateTracker) Record(ctx context.Context, e rotation.JournalEvent) err
 	if e.Transition == rotation.TrAttemptBegin && e.Attempt > 0 {
 		return fmt.Errorf("%w: attempt_begin is written by BeginAttempt only", ErrIllegalTransition)
 	}
+	// An accepted interruption refuses forward steps before anything is written (OD-D45).
+	if err := st.active.admit(e.RotationID, e.Transition); err != nil {
+		return err
+	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	// Staged (A-03): the event is merged into a copy; memory changes only after the
@@ -1571,7 +1602,9 @@ func (st *StateTracker) loadStates() error {
 	states, report := normalizeLoaded(raw)
 	st.states = states
 	st.inherited = make(map[string]bool)
+	st.loaded = make(map[string]bool)
 	for k, r := range states {
+		st.loaded[r.RotationID] = true
 		if r.Status == "in_progress" {
 			st.inherited[k] = true
 		}

@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"errors"
+	"github.com/docker-secret-operator/dso/internal/audit"
 	"io"
 	"os"
 	"path/filepath"
@@ -59,18 +61,11 @@ func TestSecretEnforced_LocalVaultCommandsDenied(t *testing.T) {
 			t.Errorf("%s: err=%v output=%q", name, err, out.String()+stdout)
 		}
 	}
-	// buildVaultLookup/loadOrInitVault are requireLocalSecretUse's two other callers. In production they run
-	// only after runMigrate's own startAuditFoundation call, which is what actually gates them; called
-	// directly here (outside that), audit.Admit's documented "no writer, never required" default lets them
-	// through. The invariant that matters -- the canary value is never exposed or the vault ever changed --
-	// is asserted directly, and again below via snapshotTree over the whole directory.
-	if match, found, _ := buildVaultLookup("")("p", "s", canary); found && match {
-		t.Error("migrate lookup: reported the canary value as an existing match")
+	// The local-mode helpers used by migrate refuse without a durable per-operation authorization.
+	if match, found, lerr := buildVaultLookup("p")("p", "s", canary); match || found || !errors.Is(lerr, audit.ErrSecretNotAuthorized) {
+		t.Error("migrate lookup:", match, found, lerr)
 	}
-	// loadOrInitVault opening the same vault this test itself seeded is not an exfiltration path -- nothing
-	// is printed or sent anywhere; the real invariants (no CLI output ever contains the canary, the vault
-	// directory is never mutated) are asserted in the loop above and by snapshotTree below.
-	if _, err := loadOrInitVault(); err != nil {
+	if v, err := loadOrInitVault("p"); v != nil || !errors.Is(err, audit.ErrSecretNotAuthorized) {
 		t.Error("migrate apply:", err)
 	}
 	if after := snapshotTree(t, home); after != before {
@@ -120,12 +115,10 @@ func TestSecretEnforced_UpAndValidateDenied(t *testing.T) {
 	if err == nil {
 		t.Error("up: expected a refusal, got nil")
 	}
-	// checkSecretExistence is metadata-only (existence, never a value) and is intentionally NOT hard-blocked
-	// when no durable writer exists anywhere in the process (audit.Admit's documented default for local
-	// tooling outside the barrier) -- restoring this check rather than leaving it permanently refused. It
-	// still must report the secret as genuinely absent, never fabricate a pass.
+	// validate never opens the vault itself: with no agent it reports the check as not performed.
+	t.Setenv("DSO_SOCKET_PATH", filepath.Join(t.TempDir(), "absent.sock"))
 	checks := checkSecretExistence([]dsoReference{{Project: "p", Path: "s"}})
-	if len(checks) != 1 || checks[0].Status != setup.DoctorFail {
+	if len(checks) != 1 || checks[0].Status != setup.DoctorInfo || !strings.Contains(checks[0].Detail, "NOT CHECKED") {
 		t.Errorf("validate: %+v", checks)
 	}
 }

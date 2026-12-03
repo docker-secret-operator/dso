@@ -13,8 +13,6 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest"
-
-	dsoConfig "github.com/docker-secret-operator/dso/pkg/config"
 )
 
 // replicaDocker is a fake Docker daemon for the restart strategy that records,
@@ -46,6 +44,7 @@ func (d *replicaDocker) setProject(id, p string) {
 		"com.docker.compose.project": p,
 		"com.docker.compose.service": "app",
 	}
+	composeEnv(&in, "db")
 	d.bodies[id], _ = json.Marshal(in)
 	if d.project == nil {
 		d.project = map[string]string{}
@@ -64,6 +63,7 @@ func newReplicaDocker(t *testing.T, ids []string, failOn map[string]bool) *repli
 			"com.docker.compose.project": "proj",
 			"com.docker.compose.service": "app",
 		}
+		composeEnv(&in, "db")
 		d.bodies[id], _ = json.Marshal(in)
 
 		newIn := minimalInspect("app-"+id, "new-"+id)
@@ -164,7 +164,7 @@ func (d *replicaDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func newReplicaController(t *testing.T, d *replicaDocker, ids []string) *ReloaderController {
 	t.Helper()
 	r := newMockController(t, d)
-	r.Config = &dsoConfig.Config{}
+	withComposeMappings(r, "db")
 	for _, id := range ids {
 		r.Targets.Store(id, &TargetContainer{ID: id, Strategy: "restart", Secrets: []string{"db"}})
 	}

@@ -40,7 +40,7 @@ func TestGetSecret_CacheFastPath_UnauthorizedCallerDenied(t *testing.T) {
 			s.Cache.Set(tc.cacheKey, map[string]string{"value": syntheticCachedValue})
 
 			resp := &api.AgentResponse{}
-			err := s.GetSecret(tc.req, resp)
+			err := s.getSecret(tc.req, resp, "agent")
 			assertDenied(t, err, resp)
 			if len(resp.Data) != 0 {
 				t.Fatalf("denied caller received cached data: %v", resp.Data)
@@ -61,7 +61,7 @@ func TestGetSecret_CacheFastPath_AuthorizedCallerServedFromCache(t *testing.T) {
 			s.Cache.Set("files:allowed", map[string]string{"value": syntheticCachedValue})
 
 			resp := &api.AgentResponse{}
-			if err := s.GetSecret(&api.AgentRequest{Provider: provider, Secret: "allowed"}, resp); err != nil {
+			if err := s.getSecret(&api.AgentRequest{Provider: provider, Secret: "allowed"}, resp, "agent"); err != nil {
 				t.Fatalf("authorized request failed: %v (resp.Error=%q)", err, resp.Error)
 			}
 			if got := resp.Data["value"]; got != syntheticCachedValue {

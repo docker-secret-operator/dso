@@ -160,10 +160,10 @@ func (a *LoginAttempt) Authorize(ctx context.Context, actor string) (*LoginPermi
 	}
 	var rr *refusedResult
 	if errors.As(err, &rr) {
-		switch {
-		case rr.res.Outcome == OutcomeUnknown:
+		switch rr.res.Outcome {
+		case OutcomeUnknown:
 			p.Outcome(OutcomeUnknownState)
-		case rr.res.Outcome == OutcomeDurable:
+		case OutcomeDurable:
 			p.Outcome(OutcomeNotConsumed)
 		}
 	}

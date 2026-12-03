@@ -76,7 +76,7 @@ func TestH2B_GoldenMixedChainVerifies(t *testing.T) {
 	recs, good, st, err := func() ([]Record, int64, chainState, error) {
 		f, e := os.Open(p)
 		must(t, e)
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		return parseChain(f)
 	}()
 	must(t, err)

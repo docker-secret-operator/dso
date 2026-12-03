@@ -457,7 +457,7 @@ func TestL7_Disable_YesNeverAuthorisesARestart(t *testing.T) {
 			if c.purged && (st.UsernameSet || st.HashSet) {
 				t.Fatal("credentials should have been purged")
 			}
-			if !c.purged && !c.err && !(st.UsernameSet && st.HashSet) {
+			if !c.purged && !c.err && (!st.UsernameSet || !st.HashSet) {
 				t.Fatal("credentials must be kept unless purged")
 			}
 			if c.err && h.file() != o {

@@ -57,6 +57,10 @@ type TriggerEngine struct {
 
 	proxyMgr *proxy.Manager // embedded proxy (AttachProxy); nil when none
 	guard    *journalGuard  // durable competing-mutation guard (M0-04 3.3)
+	// interruptMu serializes operator-requested interruptions.
+	interruptMu sync.Mutex
+	// tuneRecovery adjusts an on-demand recovery handler in tests; nil in production.
+	tuneRecovery func(*AutomaticRecovery)
 
 	// Dispatcher is the optional notification sink for rotation/recovery
 	// outcome events (internal/notify). Nil when notifications are not
@@ -773,6 +777,10 @@ func (t *TriggerEngine) retryHash(o rotationOutcome) {
 // and no success event is emitted. A reload that rotated nothing by
 // configuration is likewise never reported as a success.
 func (t *TriggerEngine) finishRotation(o rotationOutcome, asyncErr error) {
+	// Execution has ended once this returns: after the journal, ledger and intent below.
+	if t.StateTracker != nil {
+		defer t.StateTracker.active.settle(o.rotationID)
+	}
 	// The intent is closed with what happened, after the journal and ledger recorded it.
 	switch {
 	case errors.Is(asyncErr, watcher.ErrRotationDeferred), errors.Is(asyncErr, watcher.ErrNoTargetsRotated):
@@ -918,6 +926,9 @@ func (t *TriggerEngine) startManagedOperation(ctx context.Context, op managedOp)
 		return ctx, rotationOutcome{}, fmt.Errorf("%w: %w", errManagedNotStarted, err)
 	}
 	ctx = rotation.WithRotationID(ctx, rotationID)
+	if t.StateTracker != nil {
+		t.StateTracker.active.begin(rotationID)
+	}
 
 	// Record rotation start for crash recovery, with the target version
 	// (O-2) when the ledger supplied one.
@@ -934,6 +945,7 @@ func (t *TriggerEngine) startManagedOperation(ctx context.Context, op managedOp)
 					t.rollbackHash(op.cacheKey, op.newHash)
 				}
 				_ = t.StateTracker.DeleteStateID(rotationID)
+				t.StateTracker.active.settle(rotationID)
 				intent.Finish(audit.RotationNotExecuted)
 				t.emitEvent(notify.RotationFailed, op.providerName, op.secretName, originalContainerIDs, 0, fmt.Errorf("rotation not started: the journal could not record it: %w", err))
 				return ctx, rotationOutcome{}, fmt.Errorf("%w: %w", errManagedNotStarted, err)
@@ -980,7 +992,15 @@ func (t *TriggerEngine) dispatchManagedOperation(ctx context.Context, o rotation
 			done(asyncErr)
 		}
 	}
-	if err := t.triggerReload(ctx, o.secretName, onComplete); err != nil {
+	var err error
+	if t.StateTracker != nil {
+		// cancelled while the value was being acquired: nothing is started
+		err = t.StateTracker.active.admit(o.rotationID, beforeDispatch)
+	}
+	if err == nil {
+		err = t.triggerReload(ctx, o.secretName, onComplete)
+	}
+	if err != nil {
 		t.Logger.Warn("Reload trigger failed", zap.String("secret", o.secretName), zap.Error(err))
 		// Remove the cached hash so the next poll retries the rotation instead
 		// of treating this failed attempt as a successful "no change" baseline.
@@ -991,6 +1011,9 @@ func (t *TriggerEngine) dispatchManagedOperation(ctx context.Context, o rotation
 		t.ledgerTerminal(o.plan, o.rotationID)
 		o.intent.Finish(audit.RotationFailed)
 		t.emitEvent(notify.RotationFailed, o.providerName, o.secretName, o.containerIDs, time.Since(o.start), err)
+		if t.StateTracker != nil {
+			t.StateTracker.active.settle(o.rotationID)
+		}
 		return err
 	}
 	return nil

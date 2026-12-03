@@ -68,7 +68,14 @@ func RequireSecret(ctx context.Context, provider, secret string) error {
 // it reports. release does not run unless a durable authorization was consumed. Its context carries the grant that
 // RequireSecret accepts, only until it returns. No audit lock is held while it runs. Nothing is retried. A lost
 // outcome degrades the writer and never changes the returned result.
-func ReleaseSecret(ctx context.Context, actor, provider, secret string, release func(context.Context) (state string, err error)) (err error) {
+func ReleaseSecret(ctx context.Context, actor, provider, secret string, release func(context.Context) (state string, err error)) error {
+	return ReleaseSecretScoped(ctx, actor, provider, secret, "", release)
+}
+
+// ReleaseSecretScoped is ReleaseSecret with the operation's destination or action recorded in the
+// authorization binding and in both audit records (their container field), so that, for example, a
+// vault deletion is distinguishable from a disclosure of the same secret.
+func ReleaseSecretScoped(ctx context.Context, actor, provider, secret, scope string, release func(context.Context) (state string, err error)) (err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -91,13 +98,14 @@ func ReleaseSecret(ctx context.Context, actor, provider, secret string, release 
 	if err != nil {
 		return refuse(err)
 	}
-	op, err := NewSecretReleaseOperation(id, actor, provider, secret, "")
+	op, err := NewSecretReleaseOperation(id, actor, provider, secret, scope)
 	if err != nil {
 		return refuse(err)
 	}
 	outcome := func(state string) {
+		countOutcome("secret", state)
 		r.enqueue(Event{Kind: SecretOutcomeEvent, User: op.actor, Provider: op.provider, Secret: op.secret,
-			Status: state, OperationID: op.id}, true)
+			Container: op.scope, Status: state, OperationID: op.id}, true)
 	}
 	grant, err := r.Authorize(ctx, op)
 	if err != nil {

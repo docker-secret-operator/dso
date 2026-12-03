@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"github.com/docker-secret-operator/dso/pkg/vault"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -140,6 +142,7 @@ func TestCheckSecretExistence_NoRefs_NoChecks(t *testing.T) {
 
 func TestCheckSecretExistence_VaultUnavailable_NotCheckedNotFailed(t *testing.T) {
 	t.Setenv("HOME", t.TempDir()) // no vault initialized here
+	t.Setenv("DSO_SOCKET_PATH", filepath.Join(t.TempDir(), "absent.sock"))
 
 	refs := []dsoReference{{Project: "proj", Path: "db_password"}}
 	checks := checkSecretExistence(refs)
@@ -156,6 +159,7 @@ func TestCheckSecretExistence_VaultUnavailable_NotCheckedNotFailed(t *testing.T)
 
 func TestCheckSecretExistence_MissingSecret_Fails(t *testing.T) {
 	v := newTestVault(t)
+	listNamesFrom(t, v)
 	if err := v.Set("proj", "present_secret", "value"); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -178,6 +182,7 @@ func TestCheckSecretExistence_MissingSecret_Fails(t *testing.T) {
 
 func TestCheckSecretExistence_AllPresent_Pass(t *testing.T) {
 	v := newTestVault(t)
+	listNamesFrom(t, v)
 	if err := v.Set("proj", "db_password", "value"); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -191,6 +196,7 @@ func TestCheckSecretExistence_AllPresent_Pass(t *testing.T) {
 
 func TestCheckSecretExistence_Deduplicates(t *testing.T) {
 	v := newTestVault(t)
+	listNamesFrom(t, v)
 	if err := v.Set("proj", "db_password", "value"); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -205,6 +211,14 @@ func TestCheckSecretExistence_Deduplicates(t *testing.T) {
 	if len(checks) != 1 || !strings.Contains(checks[0].Detail, "1 referenced secret") {
 		t.Fatalf("expected deduplication to report 1 unique secret, got %+v", checks)
 	}
+}
+
+// listNamesFrom stands in for the agent's authorized listing.
+func listNamesFrom(t *testing.T, v *vault.Vault) {
+	t.Helper()
+	orig := listVaultNames
+	listVaultNames = v.List
+	t.Cleanup(func() { listVaultNames = orig })
 }
 
 // ── test helpers ──────────────────────────────────────────────────────────

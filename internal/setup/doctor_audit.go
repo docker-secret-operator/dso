@@ -21,14 +21,14 @@ type AuditFileChecks struct {
 	mode  SetupMode
 	path  string
 	lstat func(string) (os.FileInfo, error)
-	read  func(string) ([]audit.Record, error)
+	count func(string) (int, error) // verifies the chain without holding the ledger in memory
 }
 
 func newAuditFileChecks(mode SetupMode, path string) *AuditFileChecks {
 	if path == "" {
 		path = DefaultAuditFilePath
 	}
-	return &AuditFileChecks{mode: mode, path: path, lstat: os.Lstat, read: audit.ReadVerified}
+	return &AuditFileChecks{mode: mode, path: path, lstat: os.Lstat, count: countVerified}
 }
 
 func (ac *AuditFileChecks) run(_ context.Context) []DoctorCheck {
@@ -61,7 +61,7 @@ func (ac *AuditFileChecks) checkAuditFile() DoctorCheck {
 			"The agent refuses to open an audit file accessible to group or other, so audit events are not being persisted",
 			cat, fmt.Sprintf("chmod 600 %s, then restart the dso-agent service", ac.path))
 	}
-	recs, err := ac.read(ac.path)
+	records, err := ac.count(ac.path)
 	switch {
 	case errors.Is(err, audit.ErrChain):
 		return failCheck(id, name, desc, ac.path+": hash chain verification FAILED ("+err.Error()+")",
@@ -75,5 +75,10 @@ func (ac *AuditFileChecks) checkAuditFile() DoctorCheck {
 		return infoCheck(id, name, desc, fmt.Sprintf("%s: could not be read (%v)", ac.path, err), cat)
 	}
 	return passCheck(id, name, desc,
-		fmt.Sprintf("%s: %d records, chain consistent (unkeyed and best effort: not proof of authenticity or completeness)", ac.path, len(recs)), cat)
+		fmt.Sprintf("%s: %d records, chain consistent (unkeyed and best effort: not proof of authenticity or completeness)", ac.path, records), cat)
+}
+
+func countVerified(path string) (n int, err error) {
+	err = audit.StreamVerified(path, func(audit.Record) error { n++; return nil })
+	return n, err
 }

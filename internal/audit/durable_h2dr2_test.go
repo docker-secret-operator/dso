@@ -128,7 +128,7 @@ func TestH2DR2_AuthenticationRecordsNeedSchemaV2(t *testing.T) {
 	must(t, e.rec.Close(context.Background()))
 	must(t, e.sink.Close())
 	d := plainOpen(t, e.p)
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 	if d.status().SchemaV2 {
 		t.Fatal("activated by startup")
 	}
@@ -164,11 +164,10 @@ func TestH2DR2_ReservedAuthenticationKindsCannotBeForged(t *testing.T) {
 func TestH2DR2_EveryGoroutineIsClassified(t *testing.T) {
 	// key: package/file:function. Value: why it needs no registration.
 	nonProducers := map[string]string{
-		"agent/agent.go:Start":                                  "local `dso up` process, no durable writer",
+		"agent/agent.go:Start":                                  "local `docker dso up` process, no durable writer",
 		"agent/cache.go:NewSecretCache":                         "cache expiry",
 		"agent/server.go:acquireSecret":                         "provider fetch; the caller reports and is registered",
 		"agent/server.go:StartSocketServer":                     "listener lifecycle and connection serving; each RPC registers itself",
-		"agent/server.go:StartDriverServer":                     "HTTP serving; each request registers itself",
 		"agent/timeout_controller.go:ExecuteWithTimeout":        "no production caller",
 		"agent/timeout_controller.go:ExecuteWithRaceProtection": "no production caller",
 		"server/ratelimit.go:newRateLimitMiddleware":            "limiter cleanup",
@@ -229,7 +228,8 @@ func TestH2DR2_EveryGoroutineIsClassified(t *testing.T) {
 	}
 	want := map[string]int{"agent/trigger.go:ExecuteRotationDecision": 1, "agent/trigger.go:StartPolling": 1,
 		"watcher/controller.go:StartEventLoop": 2, "watcher/controller.go:daemonEventLoop": 1,
-		"watcher/controller.go:TriggerReload": 4, "watcher/managed_delivery.go:RequestGateReconcile": 1}
+		// TriggerReload lost its project-wide "docker compose up" goroutine with OD-D34.
+		"watcher/controller.go:TriggerReload": 3, "watcher/managed_delivery.go:RequestGateReconcile": 1}
 	for k, n := range want {
 		if registered[k] != n {
 			t.Errorf("%s: %d registered goroutines, want %d", k, registered[k], n)

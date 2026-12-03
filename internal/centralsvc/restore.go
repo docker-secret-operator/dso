@@ -210,6 +210,9 @@ func validateStagedCandidateKey(ctx context.Context, staged *sqlite.StagedCandid
 
 // RestoreOptions configures Restore.
 type RestoreOptions struct {
+	// RefuseUnrelatedActive refuses to replace an active database whose key binding positively belongs to
+	// another root key. The CLI sets it unless the operator asks otherwise.
+	RefuseUnrelatedActive bool
 	// CandidatePath is the backup file to restore from. It is never
 	// modified, deleted, or overwritten by Restore.
 	CandidatePath string
@@ -503,6 +506,11 @@ func Restore(ctx context.Context, opts RestoreOptions) (RestoreResult, error) {
 	insp, err := inspectActive(absDB, opts)
 	if err != nil {
 		return result, err
+	}
+	if opts.RefuseUnrelatedActive {
+		if err := refuseUnrelatedActive(ctx, absDB, opts.KeyProvider); err != nil {
+			return result, err // nothing was opened for writing, written or created
+		}
 	}
 	plan, err := planRestore(planInput{Assessment: insp.assessment, Sidecars: insp.sidecars, LatestVersion: maxSchema})
 	if err != nil {
@@ -1305,4 +1313,43 @@ func rawNote(r RestoreResult) string {
 		return ""
 	}
 	return fmt.Sprintf(", or copy the raw preservation at %s back", r.RawPreservation)
+}
+
+// refuseUnrelatedActive refuses to replace an active database whose readable key binding does not verify under
+// kp. A database that is absent, unreadable or unbound is left to the recovery plan (that is what restore is
+// for); only positive evidence of another owner refuses. It reads without modifying.
+func refuseUnrelatedActive(ctx context.Context, path string, kp crypto.KeyProvider) error {
+	var state bindingState
+	if _, err := sqlite.InspectDatabase(path, func(q sqlite.Querier) error {
+		state = bindingState{}
+		rows, err := q.QueryContext(ctx, `SELECT key, value FROM store_meta WHERE key IN (?, ?, ?)`,
+			metaBindingVersion, metaBindingKeyID, metaBindingCanary)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var k string
+			var v []byte
+			if err := rows.Scan(&k, &v); err != nil {
+				return err
+			}
+			switch k {
+			case metaBindingVersion:
+				state.version = v
+			case metaBindingKeyID:
+				state.keyID = v
+			case metaBindingCanary:
+				state.canary = v
+			}
+			state.parts++
+		}
+		return rows.Err()
+	}); err != nil || state.parts != 3 {
+		return nil
+	}
+	if err := New(nil, kp, nil).verifyBinding(state); errors.Is(err, ErrWrongRootKey) {
+		return fmt.Errorf("refusing to restore over an unrelated store: %w", err)
+	}
+	return nil
 }

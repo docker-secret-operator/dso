@@ -31,7 +31,7 @@ func InspectIncident(path string) (open *IncidentInfo, lastAck *LastAckInfo, err
 	}
 	defer h.close()
 
-	m, raw, err := loadMarker(h)
+	m, raw, err := loadMarkerLockFree(h)
 	if err != nil {
 		return nil, nil, err
 	}

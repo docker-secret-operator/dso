@@ -37,6 +37,11 @@ test-audit-privileged:
 	sudo $(CURDIR)/audit.privileged.test -test.run 'WrongOwner' -test.v
 	rm -f $(CURDIR)/audit.privileged.test
 
+# Mandatory synthetic security qualification (Linux, unprivileged user namespaces): release-build security
+# tests and the real-agent harness in an isolated namespace. Fails if any required test does not run.
+test-security-qualification:
+	./scripts/qualify-security.sh
+
 vet:
 	go vet ./...
 

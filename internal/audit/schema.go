@@ -246,7 +246,7 @@ func isLowerHex(s string, n int) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			return false
 		}
 	}
@@ -259,7 +259,7 @@ func validReasonCode(s string) bool {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
 			return false
 		}
 	}
@@ -362,6 +362,14 @@ func validateV2(r Record) error {
 // nextState applies the version-transition rules and returns the state after rec.
 // v1* -> activation -> v2*; v2 never returns to v1; exactly one activation; a v2 record before activation,
 // a second activation and sequence/offset overflow are refused.
+// ErrResourceLimit: complete verification needs more state than is supported. It is not evidence of
+// tampering, and the ledger is not reported as verified.
+var ErrResourceLimit = errors.New("audit: verification exceeds the supported resource limit")
+
+// maxLifecycles bounds the verifier's only history-dependent state (32 bytes per writer lifecycle, 4 MiB at
+// the limit). A variable only so that tests can lower it.
+var maxLifecycles = 1 << 17
+
 func nextState(st chainState, rec Record) (chainState, error) {
 	v := versionOf(rec)
 	switch {
@@ -377,6 +385,9 @@ func nextState(st chainState, rec Record) (chainState, error) {
 		return st, badRec("authentication record without a writer lifecycle record at seq %d", rec.Seq)
 	}
 	if rec.Event == LifecycleEvent {
+		if len(st.lives)/32 >= maxLifecycles {
+			return st, fmt.Errorf("%w: more than %d writer lifecycles at seq %d", ErrResourceLimit, maxLifecycles, rec.Seq)
+		}
 		for i := 0; i+32 <= len(st.lives); i += 32 {
 			if st.lives[i:i+32] == rec.OperationID {
 				return st, badRec("repeated writer lifecycle identity at seq %d", rec.Seq)
@@ -388,8 +399,6 @@ func nextState(st chainState, rec Record) (chainState, error) {
 	st.life = st.life || rec.Event == LifecycleEvent
 	return st, nil
 }
-
-var errSeqExhausted = errors.New("audit: sequence space exhausted")
 
 func checkSeq(st chainState, rec Record) error {
 	if st.seq == math.MaxUint64 {

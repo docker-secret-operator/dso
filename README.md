@@ -478,8 +478,8 @@ Secret Backends (AWS / Azure / Vault / Local)
     │  Crash Recovery                  │
     └──────────────────────────────────┘
          │              │              │
-    IPC Socket     REST API      Docker Plugin Socket
-  /run/dso/dso.sock  :8471      /run/docker/plugins/dso.sock
+    IPC Socket     REST API
+  /run/dso/dso.sock  :8471
          │
     Docker Host Containers
 ```
@@ -490,7 +490,6 @@ Secret Backends (AWS / Azure / Vault / Local)
 |----------|---------|---------|
 | `127.0.0.1:8471` | TCP | REST API — health, metrics, events, webhook |
 | `/run/dso/dso.sock` | Unix | IPC — CLI→agent communication |
-| `/run/docker/plugins/dso.sock` | Unix | Docker V2 secret driver plugin |
 | Dynamic (e.g. `3306`) | TCP | DSO TCP Proxy — owns container host port bindings |
 
 **Design principles**:

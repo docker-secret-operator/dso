@@ -92,6 +92,7 @@ func TestRealAgentBootAndSelfKillWithoutDocker(t *testing.T) {
 		}
 	}
 	cfg := func(root Root) {
+		initLedger(t, root.State)
 		seedUnfinishedRotation(root)
 		if err := root.WriteConfig(AgentConfig{OwnerID: "dso-crash-0123abcd", VaultAddr: vault.Addr(), VaultToken: "tok",
 			Secrets: []SecretSpec{{Name: "app_token", Mode: "env", Strategy: Rolling, Mapping: map[string]string{"password": "APP_PASSWORD"}}}}); err != nil {

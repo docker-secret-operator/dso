@@ -74,7 +74,7 @@ Examples:
 	}
 }
 
-// Exit statuses of `dso system status`, in addition to 0 (running) and 1
+// Exit statuses of `docker dso system status`, in addition to 0 (running) and 1
 // (state unknown: systemd unavailable, permission denied, unexpected error).
 // They mirror the LSB status codes `systemctl status` itself uses.
 const (
@@ -82,10 +82,10 @@ const (
 	exitServiceNotInstalled = 4
 )
 
-// agentUnit is the systemd unit `dso system ...` manages.
+// agentUnit is the systemd unit `docker dso system ...` manages.
 const agentUnit = "dso-agent" // the systemd service unit name, not a command
 
-// commandRunner is the seam `dso system status` uses to run systemctl and
+// commandRunner is the seam `docker dso system status` uses to run systemctl and
 // journalctl, so tests can substitute a fake and never touch the host.
 type commandRunner interface {
 	// LookPath reports whether the named executable is available.

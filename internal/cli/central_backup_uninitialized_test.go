@@ -291,23 +291,16 @@ func TestCentralBackupUninitialized_InitializedDatabaseStillBacksUp(t *testing.T
 	if _, statErr := os.Stat(out); statErr != nil {
 		t.Fatal(statErr)
 	}
-	n := 0
-	for _, ev := range auditEventsAt(t, e.db) {
-		if ev.EventType == store.AuditBackup && ev.Outcome == store.AuditSuccess {
-			n++
-		}
-	}
-	if n != 1 {
-		t.Fatalf("expected exactly one backup success event in the active database, got %d", n)
-	}
-	for _, ev := range auditEventsAt(t, out) {
-		if ev.EventType == store.AuditBackup {
-			t.Fatal("the backup must not describe its own creation")
+	for _, path := range []string{e.db, out} {
+		for _, ev := range auditEventsAt(t, path) {
+			if ev.EventType == store.AuditBackup {
+				t.Fatal("backup wrote a store audit event to", path)
+			}
 		}
 	}
 }
 
-func TestCentralBackupUninitialized_LegacySchema1WithProject_StillMigratesAndBacksUp(t *testing.T) {
+func TestCentralBackupUninitialized_LegacySchema1WithProject_BacksUpWithoutMigrating(t *testing.T) {
 	t.Parallel()
 	e := unEnv(t) // the key exists
 	kp, err := crypto.NewFileKeyProvider(e.key)
@@ -347,18 +340,19 @@ func TestCentralBackupUninitialized_LegacySchema1WithProject_StillMigratesAndBac
 	if _, statErr := os.Stat(out); statErr != nil {
 		t.Fatal(statErr)
 	}
-	// Legacy migration is unchanged: the live database was migrated, with the
-	// documented pre-migration copy.
-	if m, _ := filepath.Glob(e.db + ".pre-migration-v1-*.bak"); len(m) != 1 {
-		t.Fatalf("expected one pre-migration copy, got %v", m)
+	if m, _ := filepath.Glob(e.db + ".pre-migration-*"); len(m) != 0 {
+		t.Fatalf("backup migrated its source: %v", m)
 	}
-	st, err := sqlite.Open(t.Context(), e.db, sqlite.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = st.Close() }()
-	if v, err := st.SchemaVersion(t.Context()); err != nil || v != len(all) {
-		t.Fatalf("schema version = %d (%v), want %d", v, err, len(all))
+	for _, path := range []string{e.db, out} { // source unchanged, and the copy is of that schema
+		st, err := sqlite.Open(t.Context(), path, sqlite.Options{KeepSchema: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := st.SchemaVersion(t.Context())
+		_ = st.Close()
+		if err != nil || v != 1 {
+			t.Fatalf("%s is at schema %d %v", path, v, err)
+		}
 	}
 }
 

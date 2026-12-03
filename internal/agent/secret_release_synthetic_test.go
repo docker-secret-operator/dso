@@ -49,12 +49,6 @@ func TestSecretEnforced_AgentReleaseOnASyntheticLedger(t *testing.T) {
 			audit.AllowSecretsForTest(false)
 			resp := &api.AgentResponse{}
 			err = s.getSecret(&api.AgentRequest{Provider: "files", Secret: "allowed"}, resp, "uid:1000")
-			// the driver socket has no authenticated caller: denied even on a writer that could authorize
-			driver := &api.AgentResponse{}
-			audit.AllowSecretsForTest(false)
-			if derr := s.GetSecret(&api.AgentRequest{Provider: "files", Secret: "allowed"}, driver); !errors.Is(derr, errAuditModeRefused) || driver.Data != nil {
-				t.Fatal("driver released a secret:", derr)
-			}
 			audit.AllowSecretsForTest(true)
 			if cerr := rec.Close(context.Background()); cerr != nil {
 				t.Fatal(cerr)

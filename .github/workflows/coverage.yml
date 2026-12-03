@@ -26,6 +26,11 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Allow unprivileged user namespaces on this ephemeral runner
+        # test/harness (not run with -short) initializes its disposable audit ledger as namespace-local root.
+        # If this cannot be set, those tests fail explicitly.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
       - name: Run tests with coverage
         run: |
           go test -tags dsotest -race -covermode=atomic -coverprofile=coverage.out ./...

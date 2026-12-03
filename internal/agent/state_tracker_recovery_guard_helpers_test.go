@@ -15,6 +15,7 @@ func resolveCriticalAsOperator(t testing.TB, st *StateTracker, rec *RotationStat
 	t.Helper()
 	if rec == nil {
 		t.Fatal("resolveCriticalAsOperator: no record")
+		return // Fatal does not return; static analysis cannot know that for testing.TB
 	}
 	if rec.Status != "critical_error" {
 		t.Fatalf("resolveCriticalAsOperator: record %q is %s, want critical_error", rec.RotationID, rec.Status)
@@ -36,6 +37,7 @@ func guardStatusOf(t testing.TB, st *StateTracker, rotationID string) string {
 	r := st.recordByID(rotationID)
 	if r == nil {
 		t.Fatalf("no record %q", rotationID)
+		return "" // unreachable, as above
 	}
 	return r.Status
 }

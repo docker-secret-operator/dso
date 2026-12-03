@@ -29,6 +29,7 @@ const (
 	ReasonRecorderFailed     Reason = "recorder_start_failed"
 	ReasonUnresolvedIncident Reason = "unresolved_incident"
 	ReasonWriterNotEligible  Reason = "writer_not_eligible"
+	ReasonActivationPending  Reason = "schema_activation_pending"
 )
 
 func reasonFor(err error) Reason {
@@ -41,6 +42,7 @@ func reasonFor(err error) Reason {
 		{audit.ErrAuditLedgerTruncated, ReasonLedgerTruncated}, {audit.ErrAuditUnrecoverable, ReasonUnrecoverable},
 		{audit.ErrAuditMarker, ReasonMarkerInvalid}, {audit.ErrChain, ReasonLedgerInvalid},
 		{audit.ErrAuditUnsafePath, ReasonUnsafePath},
+		{audit.ErrActivationPending, ReasonActivationPending},
 	} {
 		if errors.Is(err, m.err) {
 			return m.r

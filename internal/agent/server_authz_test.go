@@ -75,7 +75,7 @@ func TestGetSecret_UnconfiguredProviderWithCallerConfig_DeniedWithoutLoading(t *
 	writeSyntheticSecret(t, outside, "target", syntheticOther)
 
 	resp := &api.AgentResponse{}
-	err := s.GetSecret(&api.AgentRequest{Provider: "file", Config: map[string]string{"path": outside}, Secret: "target"}, resp)
+	err := s.getSecret(&api.AgentRequest{Provider: "file", Config: map[string]string{"path": outside}, Secret: "target"}, resp, "agent")
 	assertDenied(t, err, resp)
 
 	if _, known := s.Store.Health("file"); known {
@@ -90,7 +90,7 @@ func TestGetSecret_UnconfiguredProviderWithCallerConfig_DeniedWithoutLoading(t *
 func TestGetSecret_EnvBackend_Denied(t *testing.T) {
 	s, _ := newAuthzTestServer(t)
 	resp := &api.AgentResponse{}
-	err := s.GetSecret(&api.AgentRequest{Provider: "env", Secret: "PATH"}, resp)
+	err := s.getSecret(&api.AgentRequest{Provider: "env", Secret: "PATH"}, resp, "agent")
 	assertDenied(t, err, resp)
 }
 
@@ -99,11 +99,11 @@ func TestGetSecret_EnvBackend_Denied(t *testing.T) {
 func TestGetSecret_SecretNotInMappings_Denied(t *testing.T) {
 	s, _ := newAuthzTestServer(t)
 	resp := &api.AgentResponse{}
-	err := s.GetSecret(&api.AgentRequest{Provider: "files", Secret: "unlisted"}, resp)
+	err := s.getSecret(&api.AgentRequest{Provider: "files", Secret: "unlisted"}, resp, "agent")
 	assertDenied(t, err, resp)
 
 	resp = &api.AgentResponse{}
-	err = s.GetSecret(&api.AgentRequest{Provider: "files", Secret: "../files/unlisted"}, resp)
+	err = s.getSecret(&api.AgentRequest{Provider: "files", Secret: "../files/unlisted"}, resp, "agent")
 	assertDenied(t, err, resp)
 }
 
@@ -115,7 +115,7 @@ func TestGetSecret_ConfiguredPair_UsesAgentConfigNotCallerConfig(t *testing.T) {
 	writeSyntheticSecret(t, outside, "allowed", syntheticOther)
 
 	resp := &api.AgentResponse{}
-	err := s.GetSecret(&api.AgentRequest{Provider: "files", Config: map[string]string{"path": outside}, Secret: "allowed"}, resp)
+	err := s.getSecret(&api.AgentRequest{Provider: "files", Config: map[string]string{"path": outside}, Secret: "allowed"}, resp, "agent")
 	if err != nil {
 		t.Fatalf("configured pair should be served: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestGetSecret_EmptyProvider_ResolvedFromMapping(t *testing.T) {
 	s.Config.Providers["other"] = config.ProviderConfig{Type: "env"}
 
 	resp := &api.AgentResponse{}
-	if err := s.GetSecret(&api.AgentRequest{Secret: "allowed"}, resp); err != nil {
+	if err := s.getSecret(&api.AgentRequest{Secret: "allowed"}, resp, "agent"); err != nil {
 		t.Fatalf("expected resolution via mapping: %v", err)
 	}
 	if resp.Data["value"] != syntheticAllowed {
@@ -139,7 +139,7 @@ func TestGetSecret_EmptyProvider_ResolvedFromMapping(t *testing.T) {
 
 	// Not mapped anywhere and two providers: ambiguous => denied.
 	resp = &api.AgentResponse{}
-	assertDenied(t, s.GetSecret(&api.AgentRequest{Secret: "unlisted"}, resp), resp)
+	assertDenied(t, s.getSecret(&api.AgentRequest{Secret: "unlisted"}, resp, "agent"), resp)
 }
 
 func TestPeerTier(t *testing.T) {
@@ -304,7 +304,7 @@ func TestStartSocketServer_DeniesCallerSuppliedProvider(t *testing.T) {
 	s, _ := newAuthzTestServer(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	_, shutdown, err := StartSocketServer(ctx, socketPath, s.Cache, s.Store, zap.NewNop(), s.Config, nil)
+	_, shutdown, err := StartSocketServer(ctx, socketPath, s.Cache, s.Store, zap.NewNop(), s.Config, readyMode)
 	if err != nil {
 		t.Fatalf("StartSocketServer: %v", err)
 	}
@@ -336,3 +336,5 @@ func TestStartSocketServer_DeniesCallerSuppliedProvider(t *testing.T) {
 		t.Fatalf("unexpected value %q", resp.Data["value"])
 	}
 }
+
+func readyMode() auditgate.Mode { return auditgate.ModeReadyFoundation }

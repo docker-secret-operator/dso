@@ -399,6 +399,7 @@ func (rs *RollingStrategy) Execute(ctx context.Context, containerID string, newE
 	rs.fault("after_intent_create_candidate")
 
 	rs.logger.Info("Creating new container", zap.String("temp_name", tempNewName))
+	PinComposeImage(config, inspect)
 	createResp, err := rs.cli.ContainerCreate(ctx, config, hostConfig, networkingConfig, nil, tempNewName)
 	if err != nil {
 		rs.logger.Error("Failed to create new container",

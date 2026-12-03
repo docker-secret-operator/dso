@@ -159,7 +159,7 @@ func TestH2D2_AdmissionBarrier(t *testing.T) {
 	d.ForbidClean()
 	must(t, d.Close())
 	d = plainOpen(t, p)
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 	SetDurable(d)
 	check("recovery required", false)
 }
@@ -219,7 +219,7 @@ func FuzzAuthenticationRecords(f *testing.F) {
 	f.Fuzz(func(t *testing.T, kind, status, class, op, user string) {
 		r := Record{Version: schemaV2, Seq: 1, Time: "2026-11-26T00:00:00Z", Event: kind, Status: status, Class: class, OperationID: op, User: user,
 			Prev: strings.Repeat("0", 64), Hash: strings.Repeat("0", 64)}
-		if validateV2(r) != nil || !(authRecord(kind) || kind == LifecycleEvent) {
+		if validateV2(r) != nil || (!authRecord(kind) && kind != LifecycleEvent) {
 			return
 		}
 		if !isLowerHex(op, 32) || user == "" || (kind == AuthorizationEvent && (status != "authorized" || class != "critical")) ||

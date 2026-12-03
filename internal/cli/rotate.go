@@ -60,19 +60,19 @@ func NewRotateCmd() *cobra.Command {
 		Long: `Ask the running DSO agent to rotate one secret now.
 
 This is the CLI rotation verb. It is a thin wrapper over the same agent call as
-'dso sync --secret <name>' (IPC Agent.TriggerReconciliation): the agent fetches
+'docker dso sync --secret <name>' (IPC Agent.TriggerReconciliation): the agent fetches
 the secret from its provider and, when the value differs from the one it last
 applied, dispatches a rotation through its normal rotation engine (the same
 strategies, operation guard, journal and events as every other rotation). There
 is no second rotation engine and no privileged path: the call is subject to the
-agent socket's IPC authorization like 'dso sync'.
+agent socket's IPC authorization like 'docker dso sync'.
 
 What it does NOT do: it does not force a restart when the provider value is
 unchanged ("no_rotation"). The WebUI/REST force-rotate (POST
 /api/secrets/{name}/rotate, bearer or session auth) is the only forced path.
 
 'rotated: true' means a rotation dispatch was STARTED. Its outcome is reported
-asynchronously (dso logs, dso watch, WebUI events). A rotation refused by the
+asynchronously (docker dso logs, docker dso watch, WebUI events). A rotation refused by the
 operation guard (an unresolved recovery record for the service) is not visible in
 this synchronous reply: check 'dso recovery list'.
 
@@ -120,7 +120,7 @@ func runRotate(out io.Writer, secret, socket string, timeout time.Duration, json
 	res.DurationMS = time.Since(start).Milliseconds()
 
 	if jsonOut {
-		b, err := json.MarshalIndent(res, "", "  ")
+		b, err := json.MarshalIndent(res, "", "  ") // #nosec G117 -- Secret is the validated secret NAME, never a value (see RotateResult)
 		if err != nil {
 			return err
 		}
@@ -151,13 +151,13 @@ func classifyRotate(res *RotateResult, socket, secret string, timeout time.Durat
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	// The same call `dso sync --secret` makes (sync.go).
+	// The same call `docker dso sync --secret` makes (sync.go).
 	r, err := triggerReconciliation(ctx, client, secret)
 	switch {
 	case err != nil && errors.Is(err, context.DeadlineExceeded):
 		res.Outcome, res.ExitCode = "timeout", exitRotateFailed
 		res.Error = err.Error()
-		res.Note = "the agent did not reply in time; a rotation may still be running: check 'dso logs' before retrying"
+		res.Note = "the agent did not reply in time; a rotation may still be running: check 'docker dso logs' before retrying"
 		return
 	case err != nil && isIPCPermissionDenied(err):
 		res.Outcome, res.ExitCode = "refused", exitRotateRefused
@@ -181,7 +181,7 @@ func classifyRotate(res *RotateResult, socket, secret string, timeout time.Durat
 		res.Error = fmt.Sprintf("secret %q is not configured on the agent", secret)
 	case res.Rotated:
 		res.Outcome = "rotation_dispatched"
-		res.Note = "a rotation dispatch was started; its outcome is reported asynchronously (dso logs, dso watch)"
+		res.Note = "a rotation dispatch was started; its outcome is reported asynchronously (docker dso logs, docker dso watch)"
 	default:
 		res.Outcome = "no_rotation"
 		res.Note = "the provider value is unchanged, was adopted as the baseline, or the rotation was deferred; nothing was restarted. If you expected a rotation, check 'dso recovery list' for a blocked service"

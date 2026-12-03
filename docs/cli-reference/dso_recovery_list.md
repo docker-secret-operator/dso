@@ -47,5 +47,5 @@ dso recovery list [flags]
 
 ### SEE ALSO
 
-* [dso recovery](dso_recovery.md)	 - Inspect unresolved rotation recovery records (read-only)
+* [dso recovery](dso_recovery.md)	 - Inspect unresolved rotation recovery records, and safely interrupt one
 

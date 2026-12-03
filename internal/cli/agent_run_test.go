@@ -66,7 +66,6 @@ func agentArgs(dir string, extra ...string) []string {
 	return append([]string{
 		"agent",
 		"--socket", filepath.Join(dir, "dso.sock"),
-		"--driver-socket", filepath.Join(dir, "driver.sock"),
 		"--api-addr", "127.0.0.1:0",
 		"--metrics-addr", "127.0.0.1:0",
 	}, extra...)
@@ -90,7 +89,7 @@ func TestAgent_RESTStartFailureUnwindsAndReturns(t *testing.T) {
 	cfg, dir := agentTestEnv(t)
 	args := agentArgs(dir)
 	t.Setenv("DSO_AUTH_TOKEN", "")
-	args[6] = "0.0.0.0:0" // non-loopback without auth is refused, after socket+driver servers are up
+	args[4] = "0.0.0.0:0" // non-loopback without auth is refused, after the socket server is up
 
 	root := NewRootCmd()
 	var out, errOut bytes.Buffer
@@ -172,7 +171,7 @@ func TestAgent_RESTAddressInUseAbortsStartup(t *testing.T) {
 	}
 	defer func() { _ = busy.Close() }()
 	args := agentArgs(dir)
-	args[6] = busy.Addr().String()
+	args[4] = busy.Addr().String()
 
 	root := NewRootCmd()
 	var out, errOut bytes.Buffer

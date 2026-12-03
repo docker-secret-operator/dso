@@ -1,5 +1,12 @@
 # Central store — crash-recovery artifact scanner (Phase D)
 
+> **Milestone 1 update (OD-D49, OD-D50).** Where this document says a command migrates or binds a store when it
+> opens it, or that `backup` migrates or records an event in the store, it no longer applies. Only
+> `dso central migrate` migrates and only `dso central adopt` (or `init`) binds; ordinary commands refuse such a
+> store unchanged; `backup` leaves its source's schema, binding and records alone. Mutations and lifecycle
+> commands need a durable authorization in the DSO audit ledger and are offline-only. Current contract:
+> [troubleshooting runbook, section 3.10](operations/audit-and-delivery-troubleshooting.md).
+
 Status: **experimental, read-only, detection and reporting only.** This
 document describes `dso central recovery-status` and the library it is built
 on (`sqlite.ScanRecoveryArtifacts`, `centralsvc.ScanActiveRecoveryArtifacts`).

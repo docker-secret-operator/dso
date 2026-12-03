@@ -96,6 +96,7 @@ var protectedRoutes = []struct{ method, path string }{
 	{"GET", "/api/sessions"},
 	{"POST", "/api/sessions/revoke"},
 	{"POST", "/api/sessions/revoke-others"},
+	{"POST", "/api/sessions/emergency-revoke"},
 	{"GET", "/api/integrations"},
 	{"POST", "/api/integrations/notifications/test"},
 	{"GET", "/api/drift"},

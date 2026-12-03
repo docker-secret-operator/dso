@@ -16,10 +16,13 @@ Known limitations:
   - successful validation does not prove every secret version's ciphertext
     in the candidate is decryptable; it proves SQLite structural integrity
     and that the configured root key matches the candidate's binding.
-  - this command has no caller-specific authorization today (the authn/authz
-    design document it was planned against is not available in this
-    checkout): anyone able to run 'dso central' as the owning OS user can
-    run it.
+  - authorization is a durable record in the DSO audit ledger, not a
+    per-user permission: anyone able to run 'dso central' as the user owning
+    the ledger and store can run it.
+  - restoring an older backup migrates it to the current schema as part of the
+    restore.
+  - an active database bound to a different root key is not replaced unless
+    --replace-unrelated is given.
 
 Restore is an OFFLINE operator action. It takes an exclusive cross-process
 lock on the active database for the duration of the restore (see
@@ -42,10 +45,11 @@ dso central restore [flags]
 ### Options
 
 ```
-      --dry-run       validate the candidate and report the result without modifying the active database
-      --force         skip the interactive confirmation prompt (non-interactive restore)
-      --from string   path to the backup to restore from (required)
-  -h, --help          help for restore
+      --dry-run             validate the candidate and report the result without modifying the active database
+      --force               skip the interactive confirmation prompt (non-interactive restore)
+      --from string         path to the backup to restore from (required)
+  -h, --help                help for restore
+      --replace-unrelated   allow replacing an active database that is bound to a different root key
 ```
 
 ### Options inherited from parent commands
@@ -53,6 +57,7 @@ dso central restore [flags]
 ```
   -c, --config string            config file (default search order: /etc/dso/dso.yaml, ./dso.yaml, ~/.dso/dso.yaml; see 'dso config path') (default "dso.yaml")
       --db string                path to the SQLite database (required)
+      --instance string          with a running agent: the central store configured on it (secret get and rollback)
       --key-file string          path to the root key file (required)
       --key-provider string      root key provider: file or passphrase (required)
       --no-color                 Disable ANSI colour in output (also honours NO_COLOR)

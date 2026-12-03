@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/docker-secret-operator/dso/pkg/vault"
 )
 
 // ── command shape ─────────────────────────────────────────────────────────
@@ -277,12 +279,18 @@ func TestRunValidate_JSON_ValidEvenWithDualConfiguration(t *testing.T) {
 
 func TestMigrateValidateIntegration_ValidMigration_Passes(t *testing.T) {
 	dir := setupIsolatedProject(t, "multiple-services")
+	requireAuthorizingLedger(t, testDurableAuditPath())
 
 	captureStdout(t, func() {
 		if err := runMigrate(migrateOptions{confirm: true, envFileFlag: ".env"}); err != nil {
 			t.Fatalf("migrate failed: %v", err)
 		}
 	})
+	migrated, err := vault.LoadDefault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	listNamesFrom(t, migrated)
 
 	dsoComposePath := filepath.Join(dir, migratedComposeFilename)
 	if _, err := os.Stat(dsoComposePath); err != nil {

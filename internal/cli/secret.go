@@ -95,6 +95,7 @@ func NewSecretCmd() *cobra.Command {
 	cmd.AddCommand(newSecretSetCmd())
 	cmd.AddCommand(newSecretGetCmd())
 	cmd.AddCommand(newSecretListCmd())
+	cmd.AddCommand(newSecretDeleteCmd())
 
 	return cmd
 }
@@ -314,6 +315,51 @@ func newSecretListCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func newSecretDeleteCmd() *cobra.Command {
+	var yes bool
+	cmd := &cobra.Command{
+		Use:   "delete <project>/<path>",
+		Short: "Permanently delete a secret from the vault",
+		Long: `Permanently remove one secret from the vault. The project must be written
+explicitly and --yes is required: the value cannot be recovered. Deleting a
+stored secret does not revoke it at its issuer or remove it from containers
+that already received it.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !strings.Contains(args[0], "/") {
+				return errors.New("secret delete requires an explicit <project>/<path>")
+			}
+			project, path, err := parseKey(args[0])
+			if err != nil {
+				return err
+			}
+			if !yes {
+				return fmt.Errorf("refusing to delete %s/%s without --yes", project, path)
+			}
+			client, err := dialVaultAgent()
+			if err != nil {
+				return err
+			}
+			defer func() { _ = client.Close() }()
+
+			resp, err := client.VaultDelete(project, path)
+			if err != nil {
+				return fmt.Errorf("vault delete request failed, outcome unknown (check 'secret list %s' before retrying): %w", project, err)
+			}
+			switch {
+			case resp.Uncertain:
+				return fmt.Errorf("deletion of %s/%s was written but not confirmed durable (check 'secret list %s'): %s", project, path, project, resp.Error)
+			case resp.Error != "":
+				return fmt.Errorf("failed to delete secret: %s", resp.Error)
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "✅ Secret '%s/%s' deleted.\n", project, path)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&yes, "yes", false, "Confirm permanent deletion (required)")
+	return cmd
 }
 
 // NewEnvCmd is the parent command for .env file operations.

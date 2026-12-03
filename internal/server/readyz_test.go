@@ -242,7 +242,7 @@ func realHead(t *testing.T, s *RESTServer, path string, hdr map[string]string) (
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	n, _ := io.Copy(io.Discard, resp.Body)
 	return resp.StatusCode, int(n), resp.Header.Get("Cache-Control")
 }

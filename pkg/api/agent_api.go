@@ -21,6 +21,10 @@ type AgentAPI interface {
 	VaultGet(req *VaultGetRequest, resp *VaultGetResponse) error
 	VaultSet(req *VaultSetRequest, resp *VaultSetResponse) error
 	VaultList(req *VaultListRequest, resp *VaultListResponse) error
+	VaultDelete(req *VaultDeleteRequest, resp *VaultDeleteResponse) error
+	InjectSecret(req *InjectRequest, resp *InjectResponse) error
+	CentralGet(req *CentralGetRequest, resp *CentralGetResponse) error
+	CentralRollback(req *CentralRollbackRequest, resp *CentralRollbackResponse) error
 }
 
 // H2-D.6: local vault operations go through the agent, which owns the durable audit writer the bare CLI
@@ -30,6 +34,9 @@ type AgentAPI interface {
 // VaultGetRequest asks the agent to decrypt and disclose one vault secret.
 type VaultGetRequest struct {
 	Project, Path string
+	// Destination optionally names where the caller will deliver the value ("compose:<project>/<service>/<key>");
+	// it is recorded with the authorization.
+	Destination string
 }
 
 // VaultGetResponse carries the decrypted value. Error is set, Value left empty, when the secret does not
@@ -37,7 +44,9 @@ type VaultGetRequest struct {
 type VaultGetResponse struct {
 	Value string
 	Meta  map[string]string
-	Error string
+	// NotFound distinguishes an absent secret from a refusal or failure.
+	NotFound bool
+	Error    string
 }
 
 // VaultSetRequest asks the agent to create or overwrite one vault secret's value.
@@ -47,6 +56,65 @@ type VaultSetRequest struct {
 
 type VaultSetResponse struct {
 	Error string
+}
+
+// CentralGetRequest asks the agent to disclose one version (0: the newest) of a secret held by a central
+// store configured on the agent (OD-D44). It names no path, key or connection.
+type CentralGetRequest struct {
+	Instance, Project, Environment, Name string
+	Version                              int
+}
+
+// CentralGetResponse carries the value to the authenticated caller. Error is empty only on success.
+type CentralGetResponse struct {
+	Version int
+	Value   []byte
+	Error   string
+}
+
+// CentralRollbackRequest asks the agent to create a new version equal to an explicit older version.
+type CentralRollbackRequest struct {
+	Instance, Project, Environment, Name string
+	ToVersion                            int
+	Comment                              string
+}
+
+// CentralRollbackResponse reports the created version. Uncertain: the change may have been committed; check
+// the version list before doing anything else. It is never retried.
+type CentralRollbackResponse struct {
+	NewVersion int
+	Uncertain  bool
+	Error      string
+}
+
+// InjectRequest asks the agent to write one value into one running container's tmpfs (OD-D41). The agent
+// resolves the container with its own Docker endpoint, re-validates every field and authorizes exactly this
+// file and container. It carries no command, host path or environment.
+type InjectRequest struct {
+	Container   string // name, ID or unique ID prefix
+	Mount, Name string // an existing tmpfs directory in the container and a plain file name
+	Value       string
+	UID, GID    int
+}
+
+// InjectResponse reports the resolved container. Error is empty only for a confirmed write; Uncertain means the
+// write may have happened and must not be repeated blindly.
+type InjectResponse struct {
+	ContainerID string
+	Uncertain   bool
+	Error       string
+}
+
+// VaultDeleteRequest asks the agent to permanently remove one vault secret.
+type VaultDeleteRequest struct {
+	Project, Path string
+}
+
+// VaultDeleteResponse reports the result. Error is empty only for a confirmed deletion. NotFound marks a
+// secret that does not exist; Uncertain marks a deletion that was committed but not confirmed durable.
+type VaultDeleteResponse struct {
+	NotFound, Uncertain bool
+	Error               string
 }
 
 // VaultListRequest asks the agent for the names of every secret in one project, without disclosing any value.
@@ -76,6 +144,8 @@ type InterruptRequest struct {
 // reconciliation (uncertain external action, ambiguous ownership, cancelled observation), in which case Reason
 // explains why, and the caller must never treat that as a successful rollback.
 type InterruptResponse struct {
+	// Cancelled: the operation was executing and its cancellation was accepted (no further forward step).
+	Cancelled      bool
 	Found          bool
 	Resolved       bool
 	Status         string // the record's resulting Status (unchanged if Found is false)

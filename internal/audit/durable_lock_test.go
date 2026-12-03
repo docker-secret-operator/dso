@@ -435,7 +435,7 @@ func TestSafeOpen_DetectsAFileReplacedBetweenOpenAndCheck(t *testing.T) {
 	p := filepath.Join(dir, "x")
 	_ = os.WriteFile(p, nil, 0o600)
 	f, _ := os.Open(p)
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	fi, _ := f.Stat()
 	id, _, _, _ := idOf(fi)
 	if err := samePathAsFD(f, p, id); err != nil {

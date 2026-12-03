@@ -197,7 +197,7 @@ func TestLifecycle_TransientAcceptErrorDoesNotCloseListener(t *testing.T) {
 	}
 	f.queue <- acceptResult{err: &net.OpError{Op: "accept", Err: errnoEMFILE()}} // FD exhaustion is transient
 	c1, c2 := net.Pipe()
-	defer c2.Close()
+	defer func() { _ = c2.Close() }()
 	f.queue <- acceptResult{conn: c1}
 	eventually(t, "listener keeps accepting after transient errors", func() bool { return f.accepted.Load() == 1 })
 	if f.isClosed() || ls.count() != 1 {
@@ -219,13 +219,13 @@ func TestLifecycle_FewerThanThresholdOtherErrorsThenSuccessResetsCount(t *testin
 		f.queue <- acceptResult{err: errors.New("weird accept error")}
 	}
 	c1, c2 := net.Pipe()
-	defer c2.Close()
+	defer func() { _ = c2.Close() }()
 	f.queue <- acceptResult{conn: c1} // success resets the consecutive counter
 	for i := 0; i < persistentAcceptThreshold-1; i++ {
 		f.queue <- acceptResult{err: errors.New("weird accept error")}
 	}
 	c3, c4 := net.Pipe()
-	defer c4.Close()
+	defer func() { _ = c4.Close() }()
 	f.queue <- acceptResult{conn: c3}
 	eventually(t, "both connections accepted", func() bool { return f.accepted.Load() == 2 })
 	if ls.count() != 1 || f.isClosed() {
@@ -239,7 +239,7 @@ func TestLifecycle_UnexpectedClosureRecoversOnSameAddress(t *testing.T) {
 	f1 := bindFake(t, s, ls)
 	f2 := newFake(tport)
 	ls.pushFake(f2)
-	f1.Close() // closed by something other than DSO
+	_ = f1.Close() // closed by something other than DSO
 	eventually(t, "listener running on a new socket", func() bool {
 		st, ok := stateOf(s, tport)
 		return ok && st.State == ListenerRunning && ls.count() == 2
@@ -248,7 +248,7 @@ func TestLifecycle_UnexpectedClosureRecoversOnSameAddress(t *testing.T) {
 		t.Fatalf("rebind must use the same address: %v", ls.calls)
 	}
 	c1, c2 := net.Pipe()
-	defer c2.Close()
+	defer func() { _ = c2.Close() }()
 	f2.queue <- acceptResult{conn: c1}
 	eventually(t, "new listener accepts", func() bool { return f2.accepted.Load() == 1 })
 	if !hasSeq(tr.get(), ListenerRestarting, ListenerRunning) {
@@ -284,7 +284,7 @@ func TestLifecycle_RetryExhaustionIsTerminalAndBounded(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		ls.pushErr(errors.New("address in use"))
 	}
-	f1.Close()
+	_ = f1.Close()
 	eventually(t, "terminal failed state", func() bool {
 		st, ok := stateOf(s, tport)
 		return ok && st.State == ListenerFailed
@@ -310,7 +310,7 @@ func TestLifecycle_BindAfterFailedReestablishes_NoFalseSuccessWhileRestartingOrF
 	s, _ := newScriptedServer(t, ls)
 	s.rebindBase = time.Hour // park the loop in "restarting"
 	f1 := bindFake(t, s, ls)
-	f1.Close()
+	_ = f1.Close()
 	eventually(t, "restarting", func() bool { st, _ := stateOf(s, tport); return st.State == ListenerRestarting })
 	if err := s.Bind(PortBinding{ListenIP: "127.0.0.1", ListenPort: tport}); err == nil {
 		t.Fatal("Bind must not report success while the listener is restarting")
@@ -327,7 +327,7 @@ func TestLifecycle_BindAfterFailedReestablishes_NoFalseSuccessWhileRestartingOrF
 	for i := 0; i < s2.rebindMax; i++ { // exactly the bounded attempts, so the explicit Bind below gets the next step
 		ls2.pushErr(errors.New("address in use"))
 	}
-	g1.Close()
+	_ = g1.Close()
 	eventually(t, "failed", func() bool { st, _ := stateOf(s2, tport); return st.State == ListenerFailed })
 	g2 := newFake(tport)
 	ls2.pushFake(g2)
@@ -344,7 +344,7 @@ func TestLifecycle_ShutdownDuringRetryCancelsRecovery(t *testing.T) {
 	s, tr := newScriptedServer(t, ls)
 	s.rebindBase = time.Hour // would never retry on its own
 	f1 := bindFake(t, s, ls)
-	f1.Close()
+	_ = f1.Close()
 	eventually(t, "restarting", func() bool { st, _ := stateOf(s, tport); return st.State == ListenerRestarting })
 	pl := s.listeners[tport]
 	done := make(chan struct{})
@@ -395,7 +395,7 @@ func TestLifecycle_ShutdownRacingRebindNeverInstallsListener(t *testing.T) {
 	late := newFake(tport)
 	ls.pushFake(late)
 	ls.gate = make(chan struct{})
-	f1.Close()
+	_ = f1.Close()
 	eventually(t, "rebind listen call in flight", func() bool { return ls.count() == 2 })
 	pl := s.listeners[tport]
 	closed := make(chan struct{})
@@ -450,7 +450,7 @@ func TestLifecycle_ConcurrentCloseAndRecoveryNoDuplicateListener(t *testing.T) {
 		}
 		var wg sync.WaitGroup
 		wg.Add(3)
-		go func() { defer wg.Done(); f1.Close() }()
+		go func() { defer wg.Done(); _ = f1.Close() }()
 		go func() { defer wg.Done(); s.Close() }()
 		go func() { defer wg.Done(); _ = s.Bind(PortBinding{ListenIP: "127.0.0.1", ListenPort: tport}) }()
 		wg.Wait()
@@ -497,7 +497,7 @@ func TestLifecycle_ManagerStopPreventsRestartAndReportsStatus(t *testing.T) {
 	if st := m.ListenerStatus(); len(st) != 1 || st[0].State != ListenerRunning {
 		t.Fatalf("status = %+v", st)
 	}
-	f1.Close()
+	_ = f1.Close()
 	eventually(t, "manager shows restarting", func() bool {
 		st := m.ListenerStatus()
 		return len(st) == 1 && st[0].State == ListenerRestarting && st[0].Failure == FailureUnexpectedClose
@@ -518,7 +518,7 @@ func TestLifecycle_RepeatedCrashRestartCycles(t *testing.T) {
 	for i := 0; i < cycles; i++ {
 		next := newFake(tport)
 		ls.pushFake(next)
-		cur.Close()
+		_ = cur.Close()
 		want := i + 2
 		eventually(t, "recovered", func() bool {
 			st, _ := stateOf(s, tport)
@@ -553,12 +553,12 @@ func TestLifecycle_NoGoroutineLeaks(t *testing.T) {
 		switch i % 3 {
 		case 0: // clean close
 		case 1: // closed mid-recovery
-			f.Close()
+			_ = f.Close()
 			time.Sleep(2 * time.Millisecond)
 		case 2: // exhausted
 			ls.pushErr(errors.New("in use"))
 			ls.pushErr(errors.New("in use"))
-			f.Close()
+			_ = f.Close()
 			time.Sleep(10 * time.Millisecond)
 		}
 		s.Close()

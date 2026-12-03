@@ -435,7 +435,8 @@ func TestActivity_ConcurrentReadersAndAWriter(t *testing.T) {
 
 func TestActivity_SharedReaderIsReusedPerPath(t *testing.T) {
 	_, p := newLedger(t)
-	if SharedActivityReader(p, authNames) != SharedActivityReader(p, authNames) {
+	first, second := SharedActivityReader(p, authNames), SharedActivityReader(p, authNames)
+	if first != second {
 		t.Fatal("not shared")
 	}
 }

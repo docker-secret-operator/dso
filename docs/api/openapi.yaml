@@ -98,6 +98,8 @@ paths:
       responses: {"200": {description: OK}, "404": {description: Unknown session id}, "409": {description: Current session}}
   /api/sessions/revoke-others:
     post: {summary: Sign out every other session (audited as sessions_revoke_others), responses: {"200": {description: OK}}}
+  /api/sessions/emergency-revoke:
+    post: {summary: "Revoke every current web session including the caller's own (audited as emergency_access_removal). Session revocation only: the bearer token and password keep working and a later login succeeds", responses: {"200": {description: OK}, "401": {$ref: '#/components/responses/Unauthorized'}, "404": {description: WebUI disabled}}}
   /api/integrations:
     get: {summary: Configured integrations (no credentials), responses: {"200": {description: OK}, "401": {$ref: '#/components/responses/Unauthorized'}}}
   /api/integrations/notifications/test:

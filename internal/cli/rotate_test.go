@@ -17,7 +17,7 @@ import (
 )
 
 // rotateFakeAgent is a synthetic Agent RPC endpoint serving only
-// TriggerReconciliation, the call `dso sync --secret` and `dso rotate` share.
+// TriggerReconciliation, the call `docker dso sync --secret` and `dso rotate` share.
 type rotateFakeAgent struct {
 	mu    sync.Mutex
 	got   []string

@@ -232,12 +232,14 @@ func standaloneCalls() map[string]func(s *Store, c context.Context) error {
 		},
 		"GetEnvironmentBySlug": func(s *Store, c context.Context) error { _, e := s.GetEnvironmentBySlug(c, "p1", "prod"); return e },
 		"ListEnvironments":     func(s *Store, c context.Context) error { _, e := s.ListEnvironments(c, "p1"); return e },
-		"RenameEnvironment":    func(s *Store, c context.Context) error { return s.RenameEnvironment(c, "e1", "ex-renamed", "Ex Renamed") },
-		"DeleteEnvironment":    func(s *Store, c context.Context) error { return s.DeleteEnvironment(c, "ex-empty") },
-		"CreateSecret":         func(s *Store, c context.Context) error { return s.CreateSecret(c, newSecret("sx", "X")) },
-		"GetSecret":            func(s *Store, c context.Context) error { _, e := s.GetSecret(c, "e1", "A"); return e },
-		"ListSecrets":          func(s *Store, c context.Context) error { _, e := s.ListSecrets(c, "e1"); return e },
-		"DeleteSecret":         func(s *Store, c context.Context) error { return s.DeleteSecret(c, "s1", "t") },
+		"RenameEnvironment": func(s *Store, c context.Context) error {
+			return s.RenameEnvironment(c, "e1", "ex-renamed", "Ex Renamed")
+		},
+		"DeleteEnvironment": func(s *Store, c context.Context) error { return s.DeleteEnvironment(c, "ex-empty") },
+		"CreateSecret":      func(s *Store, c context.Context) error { return s.CreateSecret(c, newSecret("sx", "X")) },
+		"GetSecret":         func(s *Store, c context.Context) error { _, e := s.GetSecret(c, "e1", "A"); return e },
+		"ListSecrets":       func(s *Store, c context.Context) error { _, e := s.ListSecrets(c, "e1"); return e },
+		"DeleteSecret":      func(s *Store, c context.Context) error { return s.DeleteSecret(c, "s1", "t") },
 		"AddVersion": func(s *Store, c context.Context) error {
 			_, e := s.AddVersion(c, "s1", "t", "", sealN("x"))
 			return e

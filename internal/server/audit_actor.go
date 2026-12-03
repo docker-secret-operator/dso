@@ -46,8 +46,8 @@ const (
 
 	// Audit event names for the session/auth lifecycle (M3). Status values:
 	// success | failure | rate_limited.
-	auditAuthLoginEvent      = "auth_login"
-	auditAuthLogoutEvent     = "auth_logout"
+	auditAuthLoginEvent              = "auth_login"
+	auditAuthLogoutEvent             = "auth_logout"
 	auditSessionsRevokeEvent         = "sessions_revoke_others"
 	auditSessionRevokeEvent          = "session_revoke"
 	auditEmergencyAccessRemovalEvent = "emergency_access_removal"

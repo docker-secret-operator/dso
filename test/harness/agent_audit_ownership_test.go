@@ -50,6 +50,7 @@ func TestRealAgents_SecondAgentOnTheSameStateDirRefusesBeforeAnySideEffect(t *te
 			t.Fatalf("refusing to use %s", d)
 		}
 	}
+	initLedger(t, state)
 	socks, err := os.MkdirTemp("", "dsoo") // short path: unix sockets are limited to ~108 bytes
 	if err != nil {
 		t.Fatal(err)
@@ -90,11 +91,11 @@ webui:
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer l.Close()
+		defer func() { _ = l.Close() }()
 		return l.Addr().(*net.TCPAddr).Port
 	}
-	mk := func(cwd, home, lock, led, sock, drv string, api, met int) *exec.Cmd {
-		c := exec.Command(dso, "agent", "--config", "dso.yaml", "--socket", sock, "--driver-socket", drv,
+	mk := func(cwd, home, lock, led, sock string, api, met int) *exec.Cmd {
+		c := exec.Command(dso, "agent", "--config", "dso.yaml", "--socket", sock,
 			"--api-addr", fmt.Sprintf("127.0.0.1:%d", api), "--metrics-addr", fmt.Sprintf("127.0.0.1:%d", met))
 		c.Dir = cwd
 		c.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "DOCKER_HOST=tcp://127.0.0.1:1",
@@ -102,11 +103,11 @@ webui:
 		return c
 	}
 	apiA, apiB := freePort(), freePort()
-	sockA, drvA := filepath.Join(socks, "a.sock"), filepath.Join(socks, "adrv.sock")
-	sockB, drvB := filepath.Join(socks, "b.sock"), filepath.Join(socks, "bdrv.sock")
+	sockA := filepath.Join(socks, "a.sock")
+	sockB := filepath.Join(socks, "b.sock")
 
 	var outA bytes.Buffer
-	a := mk(cwdA, homeA, lockA, ledA, sockA, drvA, apiA, freePort())
+	a := mk(cwdA, homeA, lockA, ledA, sockA, apiA, freePort())
 	a.Stdout, a.Stderr = &outA, &outA
 	if err := a.Start(); err != nil {
 		t.Fatal(err)
@@ -152,7 +153,7 @@ webui:
 
 	// ---- B: same state directory, everything else distinct ------------------------------------
 	var outB bytes.Buffer
-	b := mk(cwdB, homeB, lockB, ledB, sockB, drvB, apiB, freePort())
+	b := mk(cwdB, homeB, lockB, ledB, sockB, apiB, freePort())
 	b.Stdout, b.Stderr = &outB, &outB
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -182,7 +183,7 @@ webui:
 			t.Errorf("B created state in its %s before refusing: %v", name, ents)
 		}
 	}
-	for _, p := range []string{sockB, drvB} {
+	for _, p := range []string{sockB} {
 		if _, err := os.Stat(p); err == nil {
 			t.Errorf("B created socket %s before refusing", p)
 		}
@@ -190,7 +191,7 @@ webui:
 	if healthy(apiB) {
 		t.Error("B is serving")
 	}
-	for _, bad := range []string{"Starting local Unix socket", "Starting Docker Secret Driver", "Applied-version ledger"} {
+	for _, bad := range []string{"Starting local Unix socket", "Applied-version ledger"} {
 		if strings.Contains(outB.String(), bad) {
 			t.Errorf("B logged %q: startup work happened before ownership was checked", bad)
 		}

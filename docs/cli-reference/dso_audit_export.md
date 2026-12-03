@@ -39,5 +39,5 @@ dso audit export [flags]
 
 ### SEE ALSO
 
-* [dso audit](dso_audit.md)	 - Inspect the agent's durable audit file
+* [dso audit](dso_audit.md)	 - Inspect and set up the agent's durable audit file
 

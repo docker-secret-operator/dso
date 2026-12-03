@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/docker-secret-operator/dso/internal/audit"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -39,9 +40,15 @@ var (
 
 // Service performs secret operations. Construct with New.
 type Service struct {
-	store store.Store
-	keys  crypto.KeyProvider
-	log   *zap.Logger
+	// Instance is the configured identity of this store when the agent serves it; empty for local commands.
+	Instance string
+	// Actor is recorded for operations whose signature carries no actor; StoreRef identifies a local store.
+	Actor, StoreRef string
+	// NoAdopt refuses a store without a complete key binding instead of creating one. Set for value requests.
+	NoAdopt bool
+	store   store.Store
+	keys    crypto.KeyProvider
+	log     *zap.Logger
 
 	bindMu sync.Mutex
 	bound  bool // the database is verified (or newly bound) to keys's root key
@@ -134,7 +141,16 @@ func ValidateSecretName(n string) error {
 }
 
 // CreateProject creates a project with a fresh random DEK wrapped by the root key.
-func (s *Service) CreateProject(ctx context.Context, slug, name string) (store.Project, error) {
+func (s *Service) CreateProject(ctx context.Context, slug, name string) (result store.Project, err error) {
+	err = s.authorized(ctx, s.actorName(), slug, "", "", "central:create-project", func(ctx context.Context) error {
+		var rerr error
+		result, rerr = s.createProject(ctx, slug, name)
+		return rerr
+	})
+	return result, err
+}
+
+func (s *Service) createProject(ctx context.Context, slug, name string) (store.Project, error) {
 	if err := s.Bind(ctx); err != nil {
 		return store.Project{}, err
 	}
@@ -201,7 +217,16 @@ func stripKeyMaterial(p store.Project) store.Project {
 	return p
 }
 
-func (s *Service) CreateEnvironment(ctx context.Context, projectSlug, slug, name string) (store.Environment, error) {
+func (s *Service) CreateEnvironment(ctx context.Context, projectSlug, slug, name string) (result store.Environment, err error) {
+	err = s.authorized(ctx, s.actorName(), projectSlug, slug, "", "central:create-environment", func(ctx context.Context) error {
+		var rerr error
+		result, rerr = s.createEnvironment(ctx, projectSlug, slug, name)
+		return rerr
+	})
+	return result, err
+}
+
+func (s *Service) createEnvironment(ctx context.Context, projectSlug, slug, name string) (store.Environment, error) {
 	if err := s.Bind(ctx); err != nil {
 		return store.Environment{}, err
 	}
@@ -298,6 +323,12 @@ func checkValue(v []byte) error {
 // CreateSecret creates a new secret with version 1. It fails with
 // store.ErrConflict if a live secret of that name exists.
 func (s *Service) CreateSecret(ctx context.Context, projectSlug, envSlug, name string, value []byte, actor, comment string) error {
+	return s.authorized(ctx, actor, projectSlug, envSlug, name, "central:create-secret", func(ctx context.Context) error {
+		return s.createSecret(ctx, projectSlug, envSlug, name, value, actor, comment)
+	})
+}
+
+func (s *Service) createSecret(ctx context.Context, projectSlug, envSlug, name string, value []byte, actor, comment string) error {
 	if err := s.Bind(ctx); err != nil {
 		return err
 	}
@@ -364,7 +395,16 @@ func (s *Service) CreateSecret(ctx context.Context, projectSlug, envSlug, name s
 }
 
 // AddVersion appends a new immutable version and returns its number.
-func (s *Service) AddVersion(ctx context.Context, projectSlug, envSlug, name string, value []byte, actor, comment string) (int, error) {
+func (s *Service) AddVersion(ctx context.Context, projectSlug, envSlug, name string, value []byte, actor, comment string) (result int, err error) {
+	err = s.authorized(ctx, actor, projectSlug, envSlug, name, "central:add-version", func(ctx context.Context) error {
+		var rerr error
+		result, rerr = s.addVersion(ctx, projectSlug, envSlug, name, value, actor, comment)
+		return rerr
+	})
+	return result, err
+}
+
+func (s *Service) addVersion(ctx context.Context, projectSlug, envSlug, name string, value []byte, actor, comment string) (int, error) {
 	if err := s.Bind(ctx); err != nil {
 		return 0, err
 	}
@@ -445,10 +485,38 @@ func (s *Service) AddVersion(ctx context.Context, projectSlug, envSlug, name str
 // commit or roll back together. The decrypted plaintext is never returned,
 // logged, or left un-zeroed: it exists only inside this method's
 // transaction closure and is zeroed before the closure returns.
-func (s *Service) RollbackSecret(ctx context.Context, projectSlug, envSlug, name string, toVersion int, actor, comment string) (int, error) {
-	if err := audit.RequireSecret(ctx, "", ""); err != nil { // DENIED: decrypts a stored value
+func (s *Service) RollbackSecret(ctx context.Context, projectSlug, envSlug, name string, toVersion int, actor, comment string) (newVersion int, err error) {
+	// Not a protective action: it decrypts a stored value and creates a new version, so it needs a durable
+	// authorization for exactly this secret and source version, before the database is read. It is never
+	// retried; a failure that may have reached the commit is recorded as unknown.
+	err = audit.ReleaseSecretScoped(ctx, actor, s.centralProvider(projectSlug, envSlug), name,
+		fmt.Sprintf("central:rollback from v%d", toVersion), func(ctx context.Context) (string, error) {
+			var rerr error
+			newVersion, rerr = s.rollbackSecret(ctx, projectSlug, envSlug, name, toVersion, actor, comment)
+			switch {
+			case rerr == nil:
+				return audit.SecretDelivered, nil
+			case errors.Is(rerr, ErrIntegrity), errors.Is(rerr, store.ErrNotFound):
+				return audit.SecretAcquisitionFailed, rerr
+			}
+			return audit.SecretUnknown, rerr
+		})
+	if err != nil {
 		return 0, err
 	}
+	return newVersion, nil
+}
+
+// centralProvider names the central store scope of one secret in audit authorizations, including the
+// configured instance when the agent serves it.
+func (s *Service) centralProvider(project, environment string) string {
+	if s.Instance != "" {
+		return "central:" + s.Instance + "/" + project + "/" + environment
+	}
+	return "central/" + project + "/" + environment
+}
+
+func (s *Service) rollbackSecret(ctx context.Context, projectSlug, envSlug, name string, toVersion int, actor, comment string) (int, error) {
 	if err := s.Bind(ctx); err != nil {
 		return 0, err
 	}
@@ -553,9 +621,29 @@ func (v *Value) Zero() { crypto.Zero(v.Plaintext) }
 // so a row moved to another project, environment, secret or version fails
 // with ErrIntegrity.
 func (s *Service) GetValue(ctx context.Context, projectSlug, envSlug, name string, version int) (Value, error) {
-	if err := audit.RequireSecret(ctx, "", ""); err != nil { // DENIED: central values have no authorized path
+	return s.GetValueFor(ctx, fmt.Sprintf("uid:%d", os.Getuid()), projectSlug, envSlug, name, version)
+}
+
+// GetValueFor is GetValue for an authenticated requester other than this process, which receives the value.
+func (s *Service) GetValueFor(ctx context.Context, actor, projectSlug, envSlug, name string, version int) (value Value, err error) {
+	// The authorization names the secret and the requested version (0: latest) and precedes any database read
+	// or decryption. The reply is the destination: the caller of this process.
+	err = audit.ReleaseSecretScoped(ctx, actor, s.centralProvider(projectSlug, envSlug), name,
+		fmt.Sprintf("central:get v%d", version), func(ctx context.Context) (string, error) {
+			var gerr error
+			if value, gerr = s.getValue(ctx, projectSlug, envSlug, name, version); gerr != nil {
+				return audit.SecretAcquisitionFailed, gerr
+			}
+			return audit.SecretAcquired, nil
+		})
+	if err != nil {
+		value.Zero()
 		return Value{}, err
 	}
+	return value, nil
+}
+
+func (s *Service) getValue(ctx context.Context, projectSlug, envSlug, name string, version int) (Value, error) {
 	if err := s.Bind(ctx); err != nil {
 		return Value{}, err
 	}
@@ -652,6 +740,12 @@ func (s *Service) ListVersions(ctx context.Context, projectSlug, envSlug, name s
 }
 
 func (s *Service) DisableVersion(ctx context.Context, projectSlug, envSlug, name string, version int, actor string) error {
+	return s.authorized(ctx, actor, projectSlug, envSlug, name, fmt.Sprintf("central:disable-version v%d", version), func(ctx context.Context) error {
+		return s.disableVersion(ctx, projectSlug, envSlug, name, version, actor)
+	})
+}
+
+func (s *Service) disableVersion(ctx context.Context, projectSlug, envSlug, name string, version int, actor string) error {
 	if err := s.Bind(ctx); err != nil {
 		return err
 	}
@@ -693,6 +787,12 @@ func (s *Service) DisableVersion(ctx context.Context, projectSlug, envSlug, name
 
 // DeleteSecret soft-deletes the secret (versions are retained; purge is deferred).
 func (s *Service) DeleteSecret(ctx context.Context, projectSlug, envSlug, name, actor string) error {
+	return s.authorized(ctx, actor, projectSlug, envSlug, name, "central:delete-secret", func(ctx context.Context) error {
+		return s.deleteSecret(ctx, projectSlug, envSlug, name, actor)
+	})
+}
+
+func (s *Service) deleteSecret(ctx context.Context, projectSlug, envSlug, name, actor string) error {
 	if err := s.Bind(ctx); err != nil {
 		return err
 	}
@@ -764,6 +864,12 @@ func (s *Service) ListEnvironments(ctx context.Context, projectSlug string) ([]s
 // errors.Is(err, store.ErrConflict) case turns that into the "conflict"
 // category here, so no SQLite-flavored message ever reaches the caller.
 func (s *Service) RenameProject(ctx context.Context, projectSlug, newSlug, newName, actor string) error {
+	return s.authorized(ctx, actor, projectSlug, "", "", "central:rename-project to "+newSlug, func(ctx context.Context) error {
+		return s.renameProject(ctx, projectSlug, newSlug, newName, actor)
+	})
+}
+
+func (s *Service) renameProject(ctx context.Context, projectSlug, newSlug, newName, actor string) error {
 	if err := s.Bind(ctx); err != nil {
 		return err
 	}
@@ -809,6 +915,12 @@ func (s *Service) RenameProject(ctx context.Context, projectSlug, newSlug, newNa
 // audit event. A same-project slug collision surfaces as store.ErrConflict,
 // mapped to the "conflict" reasonCategory exactly as RenameProject's does.
 func (s *Service) RenameEnvironment(ctx context.Context, projectSlug, envSlug, newSlug, newName, actor string) error {
+	return s.authorized(ctx, actor, projectSlug, envSlug, "", "central:rename-environment to "+newSlug, func(ctx context.Context) error {
+		return s.renameEnvironment(ctx, projectSlug, envSlug, newSlug, newName, actor)
+	})
+}
+
+func (s *Service) renameEnvironment(ctx context.Context, projectSlug, envSlug, newSlug, newName, actor string) error {
 	if err := s.Bind(ctx); err != nil {
 		return err
 	}
@@ -857,6 +969,12 @@ func (s *Service) RenameEnvironment(ctx context.Context, projectSlug, envSlug, n
 // delete attempt against a project that still has environments leaves a
 // record.
 func (s *Service) DeleteProject(ctx context.Context, projectSlug, actor string) error {
+	return s.authorized(ctx, actor, projectSlug, "", "", "central:delete-project", func(ctx context.Context) error {
+		return s.deleteProject(ctx, projectSlug, actor)
+	})
+}
+
+func (s *Service) deleteProject(ctx context.Context, projectSlug, actor string) error {
 	if err := s.Bind(ctx); err != nil {
 		return err
 	}
@@ -900,6 +1018,12 @@ func (s *Service) DeleteProject(ctx context.Context, projectSlug, actor string) 
 // rejection is audited as a FAILURE event (ReasonCategory "conflict") even
 // though nothing was removed.
 func (s *Service) DeleteEnvironment(ctx context.Context, projectSlug, envSlug, actor string) error {
+	return s.authorized(ctx, actor, projectSlug, envSlug, "", "central:delete-environment", func(ctx context.Context) error {
+		return s.deleteEnvironment(ctx, projectSlug, envSlug, actor)
+	})
+}
+
+func (s *Service) deleteEnvironment(ctx context.Context, projectSlug, envSlug, actor string) error {
 	if err := s.Bind(ctx); err != nil {
 		return err
 	}

@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -262,7 +263,8 @@ func readStore(vaultPath, masterKey string) (*VaultStore, error) {
 
 	var store VaultStore
 	if err := json.Unmarshal(plaintext, &store); err != nil {
-		return nil, fmt.Errorf("failed to parse vault data: %w", err)
+		// the decoder's message can quote bytes of the decrypted content, so it is not propagated
+		return nil, errors.New("failed to parse vault data")
 	}
 
 	// Validate checksum if it exists
@@ -504,6 +506,30 @@ func (v *Vault) Set(project, path, value string) error {
 	})
 }
 
+// Delete removes one secret and persists the vault atomically. A missing secret is ErrSecretNotFound
+// and leaves the file untouched. An error satisfying IsCommitted means the deletion is in place but its
+// durability was not confirmed. No other secret is modified.
+func (v *Vault) Delete(project, path string) error {
+	project = strings.TrimSpace(project)
+	path = strings.TrimSpace(path)
+	if project == "" || path == "" {
+		return errors.New("project and path cannot be empty")
+	}
+	if strings.Contains(project, "..") || strings.Contains(path, "..") {
+		return errors.New("invalid path: contains '..'")
+	}
+	return v.mutate(func(st *VaultStore) error {
+		if _, ok := st.Projects[project][path]; !ok {
+			return fmt.Errorf("%w: %s/%s", ErrSecretNotFound, project, path)
+		}
+		delete(st.Projects[project], path)
+		if len(st.Projects[project]) == 0 {
+			delete(st.Projects, project)
+		}
+		return nil
+	})
+}
+
 // List returns all secret paths for a given project.
 func (v *Vault) List(project string) ([]string, error) {
 	project = strings.TrimSpace(project)
@@ -526,6 +552,7 @@ func (v *Vault) List(project string) ([]string, error) {
 	for path := range proj {
 		paths = append(paths, path)
 	}
+	sort.Strings(paths)
 	return paths, nil
 }
 

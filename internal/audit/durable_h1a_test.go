@@ -153,7 +153,7 @@ func TestH1A_LedgerIsOpenedInAppendMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer plain.Close()
+	defer func() { _ = plain.Close() }()
 	if err := requireAppendMode(plain, "x"); !errors.Is(err, ErrAuditUnsafePath) {
 		t.Fatalf("a non-append descriptor must be refused, got %v", err)
 	}
@@ -593,7 +593,7 @@ func TestH1A_CloseReleasesEverythingAndIsSafeTwice(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen after Close: %v", err)
 	}
-	defer d2.Close()
+	defer func() { _ = d2.Close() }()
 	if d2.seq != 1 {
 		t.Fatalf("v1 ledger must continue: seq %d", d2.seq)
 	}
@@ -770,9 +770,10 @@ func TestH1AR1_StartupInterferenceNeverTruncatesOrWrites(t *testing.T) {
 				dir, p := startupFixture(t)
 				origDir := dir
 				orig := p
-				if name == "directory replaced" {
+				switch name {
+				case "directory replaced":
 					orig = filepath.Join(dir+".orig", "audit.jsonl")
-				} else if name == "ledger replaced" {
+				case "ledger replaced":
 					orig = p + ".orig"
 				}
 				var origBefore string
@@ -839,7 +840,7 @@ func TestH1AR1_StartupWithoutInterferenceStillDropsTheTornTailAndContinues(t *te
 	_, p := startupFixture(t)
 	d, err := testOpen(p)
 	must(t, err)
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 	must(t, d.Append("auth_login", "three", "", "", "", "success"))
 	if recs := verifyContinuous(t, p, 3); len(recs) != 3 {
 		t.Fatalf("%d records", len(recs))

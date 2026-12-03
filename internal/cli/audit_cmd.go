@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
 
@@ -113,29 +115,34 @@ of authenticity or completeness (see ` + "`dso audit verify --help`" + `).`,
 			if path == "" {
 				path = agent.DurableAuditPath()
 			}
-			if _, failure := verifyAuditFile(path); failure != nil {
+			doc, failure := verifyAuditFile(path)
+			if failure != nil {
 				return failure
 			}
-			var w = cmd.OutOrStdout()
+			// The records are staged in a private file first, so a failure leaves no partial export behind.
+			stage := ""
 			if expOut != "" {
-				f, err := os.OpenFile(expOut, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- operator-chosen output path, never overwritten
-				if err != nil {
+				if _, err := os.Lstat(expOut); err == nil {
+					return fmt.Errorf("cannot create output file: %s already exists", expOut)
+				}
+				stage = filepath.Dir(expOut)
+			}
+			spool, err := audit.SpoolVerified(path, stage, *doc.RecordCount, func(w io.Writer, r audit.Record) error {
+				return json.NewEncoder(w).Encode(r) // #nosec G117 -- Record carries the secret name only
+			})
+			if err != nil {
+				return &exitCodeError{exitAuditUnavailable, fmt.Errorf("audit export failed, nothing was written: %s", printableUntrusted(err.Error()))}
+			}
+			defer func() { _ = spool.Close(); _ = os.Remove(spool.Name()) }()
+			if expOut != "" {
+				// link(2) never replaces an existing file
+				if err := os.Link(spool.Name(), expOut); err != nil {
 					return fmt.Errorf("cannot create output file: %w", err)
 				}
-				defer func() { _ = f.Close() }()
-				w = f
+				return nil
 			}
-			// H2-E: streams one record at a time (audit.StreamVerified) instead of holding the whole ledger
-			// in memory (audit.ReadVerified) -- the preceding verifyAuditFile pass above already confirmed
-			// the whole chain is good, so a failure here would mean the file changed underneath us between
-			// the two passes, not an unverified export.
-			enc := json.NewEncoder(w)
-			if err := audit.StreamVerified(path, func(r audit.Record) error {
-				return enc.Encode(r) // #nosec G117 -- Record carries the secret name only
-			}); err != nil {
-				return &exitCodeError{exitAuditUnavailable, fmt.Errorf("audit file changed during export: %s", printableUntrusted(err.Error()))}
-			}
-			return nil
+			_, err = io.Copy(cmd.OutOrStdout(), spool)
+			return err
 		},
 	}
 	export.Flags().StringVar(&expFile, "file", "", "audit file to export (default: the agent's durable audit file)")
@@ -206,6 +213,7 @@ success is a no-op.`,
 	ack.Flags().StringVar(&ackFile, "file", "", "audit file whose ledger to acknowledge against (default: the agent's durable audit file)")
 	parent.AddCommand(ack)
 
+	parent.AddCommand(newAuditStatusCmds()...)
 	parent.AddCommand(newAuditStateCmds(defaultAuditStateDeps())...)
 	return parent
 }
@@ -224,17 +232,14 @@ func verifyAuditFile(path string) (auditFileVerifyJSON, error) {
 	if !st.Mode().IsRegular() {
 		return unavailable("the audit path is not a regular file", errors.New("not a regular file"))
 	}
-	recs, err := audit.ReadVerified(path)
+	n, tip := 0, uint64(0)
+	err = audit.StreamVerified(path, func(r audit.Record) error { n, tip = n+1, r.Seq; return nil })
 	if errors.Is(err, audit.ErrChain) {
 		return auditFileVerifyJSON{Status: "integrity_failure", Reason: err.Error()},
 			&exitCodeError{exitAuditIntegrityFailure, fmt.Errorf("audit file integrity failure: %s", printableUntrusted(err.Error()))}
 	}
 	if err != nil {
 		return unavailable("the audit file could not be read", err)
-	}
-	n, tip := len(recs), uint64(0)
-	if n > 0 {
-		tip = recs[n-1].Seq
 	}
 	return auditFileVerifyJSON{Status: "verified", RecordCount: &n, TipSeq: &tip}, nil
 }

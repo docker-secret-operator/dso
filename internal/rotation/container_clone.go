@@ -171,3 +171,12 @@ func SanitizedEndpointsConfig(networks map[string]*network.EndpointSettings) map
 	}
 	return out
 }
+
+// PinComposeImage makes a Compose container's replacement run the exact image the original runs, even when
+// its tag has since moved: a secret rotation must not change the workload's code.
+func PinComposeImage(cfg *container.Config, inspect container.InspectResponse) {
+	if cfg != nil && inspect.ContainerJSONBase != nil && inspect.Image != "" && inspect.Config != nil &&
+		inspect.Config.Labels["com.docker.compose.project"] != "" {
+		cfg.Image = inspect.Image
+	}
+}

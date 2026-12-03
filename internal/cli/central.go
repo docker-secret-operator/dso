@@ -3,11 +3,13 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/docker-secret-operator/dso/internal/audit"
 	"io"
 	"os"
 	"os/user"
@@ -45,6 +47,7 @@ type centralFlags struct {
 	provider       string
 	keyFile        string
 	passphraseFile string
+	instance       string // a central store configured on the running agent
 }
 
 func NewCentralCmd() *cobra.Command {
@@ -65,7 +68,9 @@ a production secrets workflow yet.`,
 	cmd.PersistentFlags().StringVar(&f.keyFile, "key-file", "", "path to the root key file (required)")
 	cmd.PersistentFlags().StringVar(&f.passphraseFile, "passphrase-file", "", "read the passphrase from this file (mode 0600) instead of prompting")
 
-	cmd.AddCommand(centralInitCmd(f), centralProjectCmd(f), centralEnvCmd(f), centralSecretCmd(f),
+	cmd.PersistentFlags().StringVar(&f.instance, "instance", "", "with a running agent: the central store configured on it (secret get and rollback)")
+
+	cmd.AddCommand(centralInitCmd(f), centralProjectCmd(f), centralEnvCmd(f), centralSecretCmd(f), centralMigrateCmd(f), centralAdoptCmd(f),
 		centralBackupCmd(f), centralRestoreCmd(f), centralAuditCmd(f), centralRecoveryStatusCmd(f))
 	return cmd
 }
@@ -138,47 +143,77 @@ func (f *centralFlags) keyProvider(cmd *cobra.Command) (crypto.KeyProvider, erro
 	}
 }
 
-// open returns a ready Service and a closer. Missing or invalid key material
-// fails here, before the database is touched for secret operations.
+// open returns a ready Service and a closer. It never creates, migrates or adopts a store (OD-D50): an older
+// schema or a missing binding is refused, unchanged, before it is opened. Missing or invalid key material fails
+// before the database is touched.
 func (f *centralFlags) open(cmd *cobra.Command) (*centralsvc.Service, func(), error) {
 	if err := f.requireCommon(); err != nil {
 		return nil, nil, err
 	}
-	// Every ordinary command requires an already-existing database: a mistyped
-	// --db must never silently create (and bind) a new Central Store. Checked
-	// BEFORE key-provider construction so a bad path also cannot trigger a
-	// passphrase prompt, and before sqlite.Open, which would create the
-	// directory, database file and lock sidecar. `init` (which creates the
-	// database) and `restore` (which may restore into a missing one) do not go
-	// through this function.
-	if err := requireExistingDatabase(f.db, "run dso central init first",
-		"symlinks and directories are not accepted"); err != nil {
+	// A mistyped --db must never create a store. Checked BEFORE key-provider construction so a bad path also
+	// cannot trigger a passphrase prompt.
+	if err := requireExistingDatabase(f.db, "run dso central init first", "symlinks and directories are not accepted"); err != nil {
 		return nil, nil, err
 	}
-	// An existing file is not necessarily an initialized database: a zero-byte
-	// or foreign SQLite file, or one left by an interrupted `init`, must be
-	// refused rather than migrated and bound by Open below. CheckInitialized
-	// inspects the file without modifying it and needs no key, so it also runs
-	// before key-provider construction. Its error is returned unchanged.
 	if err := centralsvc.CheckInitialized(f.db); err != nil {
+		return nil, nil, err
+	}
+	if err := centralsvc.CheckSchemaCurrent(f.db); err != nil {
 		return nil, nil, err
 	}
 	kp, err := f.keyProvider(cmd)
 	if err != nil {
 		return nil, nil, err
 	}
-	st, err := sqlite.Open(cmd.Context(), f.db, sqlite.Options{})
+	st, err := sqlite.Open(cmd.Context(), f.db, sqlite.Options{NoMigrate: true})
 	if err != nil {
 		return nil, nil, err
 	}
-	// centralAuditLogger, not nil (CLI-logger decision): every command built
-	// through this helper previously left the service with a nil logger,
-	// which centralsvc.New silently replaced with zap.NewNop() -- a
-	// best-effort audit-write failure for any of these commands was
-	// therefore completely invisible to the operator. This only changes
-	// observability (A-2's own availability-first policy is unchanged:
-	// operations still never block on an audit-write failure).
-	return centralsvc.New(st, kp, centralAuditLogger()), func() { _ = st.Close() }, nil
+	// A real logger, so a failed best-effort store audit write is visible to the operator.
+	svc := centralsvc.New(st, kp, centralAuditLogger())
+	svc.NoAdopt, svc.Actor, svc.StoreRef = true, actorName(), centralsvc.PathRef(f.db)
+	return svc, func() { _ = st.Close() }, nil
+}
+
+// offline admits a command that is not served by the agent (OD-D49): it refuses beside a running agent, never
+// falls back after a failure to talk to one, and takes exclusive ownership of the audit ledger.
+func (f *centralFlags) offline() (func(), error) {
+	client, err := runningAgent()
+	if client != nil {
+		_ = client.Close()
+		return nil, errors.New("this central operation is offline-only: stop the agent, then run it with --db and the key flags")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if f.instance != "" {
+		return nil, errors.New("--instance is only used to read or roll back a secret through a running agent")
+	}
+	return centralAuthority()
+}
+
+// openForWrite is open for a mutating command: offline-only and holding the audit writer.
+func (f *centralFlags) openForWrite(cmd *cobra.Command) (*centralsvc.Service, func(), error) {
+	release, err := f.offline()
+	if err != nil {
+		return nil, nil, err
+	}
+	svc, closeFn, err := f.open(cmd)
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return svc, func() { closeFn(); release() }, nil
+}
+
+// lifecycle runs a store lifecycle command under a durable authorization (OD-D49, OD-D50).
+func (f *centralFlags) lifecycle(cmd *cobra.Command, operation string, run func() (string, error)) error {
+	release, err := f.offline()
+	if err != nil {
+		return err
+	}
+	defer release()
+	return centralsvc.AuthorizeLifecycle(cmd.Context(), actorName(), operation, func(context.Context) (string, error) { return run() })
 }
 
 // requireExistingDatabase checks, without creating anything, that path names an
@@ -407,6 +442,15 @@ database files this run created are removed; fix the cause and re-run with
 	}
 	cmd.Flags().BoolVar(&allowColocated, "allow-colocated-key", false, "allow the key file in the same directory as the database (testing only)")
 	cmd.Flags().BoolVar(&useExistingKey, "use-existing-key", false, "build the database around a key file that already exists (recovery after a failed init); the key is never modified")
+	body := cmd.RunE
+	cmd.RunE = func(c *cobra.Command, args []string) error {
+		if err := f.requireCommon(); err != nil {
+			return err
+		}
+		return f.lifecycle(c, "central:init "+centralsvc.PathRef(f.db)+" key "+centralsvc.PathRef(f.keyFile), func() (string, error) {
+			return "", body(c, args)
+		})
+	}
 	return cmd
 }
 
@@ -472,7 +516,7 @@ func centralProjectCmd(f *centralFlags) *cobra.Command {
 	create := &cobra.Command{
 		Use: "create <slug>", Args: cobra.ExactArgs(1), Short: "Create a project (generates its data key)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, closeFn, err := f.open(cmd)
+			svc, closeFn, err := f.openForWrite(cmd)
 			if err != nil {
 				return err
 			}
@@ -527,7 +571,7 @@ current display name is kept (the underlying store call always sets both
 fields together, so the CLI looks the current name up first rather than
 risk clearing it).`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, closeFn, err := f.open(cmd)
+			svc, closeFn, err := f.openForWrite(cmd)
 			if err != nil {
 				return err
 			}
@@ -570,7 +614,7 @@ risk clearing it).`,
 	del := &cobra.Command{
 		Use: "delete <project>", Args: cobra.ExactArgs(1), Short: "Delete a project (it must have no environments)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, closeFn, err := f.open(cmd)
+			svc, closeFn, err := f.openForWrite(cmd)
 			if err != nil {
 				return err
 			}
@@ -635,7 +679,7 @@ func centralEnvCmd(f *centralFlags) *cobra.Command {
 	create := &cobra.Command{
 		Use: "create <project> <slug>", Args: cobra.ExactArgs(2), Short: "Create an environment",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, closeFn, err := f.open(cmd)
+			svc, closeFn, err := f.openForWrite(cmd)
 			if err != nil {
 				return err
 			}
@@ -689,7 +733,7 @@ environment's current display name is kept (the underlying store call always
 sets both fields together, so the CLI looks the current name up first rather
 than risk clearing it).`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, closeFn, err := f.open(cmd)
+			svc, closeFn, err := f.openForWrite(cmd)
 			if err != nil {
 				return err
 			}
@@ -732,7 +776,7 @@ than risk clearing it).`,
 	del := &cobra.Command{
 		Use: "delete <project> <environment>", Args: cobra.ExactArgs(2), Short: "Delete an environment (it must have no secrets)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, closeFn, err := f.open(cmd)
+			svc, closeFn, err := f.openForWrite(cmd)
 			if err != nil {
 				return err
 			}
@@ -825,7 +869,7 @@ func centralSecretCmd(f *centralFlags) *cobra.Command {
 		c := &cobra.Command{
 			Use: use + " <project> <environment> <name>", Args: cobra.ExactArgs(3), Short: short,
 			RunE: func(cmd *cobra.Command, args []string) error {
-				svc, closeFn, err := f.open(cmd)
+				svc, closeFn, err := f.openForWrite(cmd)
 				if err != nil {
 					return err
 				}
@@ -864,6 +908,14 @@ func centralSecretCmd(f *centralFlags) *cobra.Command {
 			if !reveal {
 				return errors.New("refusing to print a secret value without --reveal")
 			}
+			if done, err := f.mediatedGet(cmd, args, version); done {
+				return err
+			}
+			release, err := centralAuthority()
+			if err != nil {
+				return err
+			}
+			defer release()
 			svc, closeFn, err := f.open(cmd)
 			if err != nil {
 				return err
@@ -965,7 +1017,7 @@ func centralSecretCmd(f *centralFlags) *cobra.Command {
 			if err != nil || n < 1 {
 				return errors.New("version must be a positive integer")
 			}
-			svc, closeFn, err := f.open(cmd)
+			svc, closeFn, err := f.openForWrite(cmd)
 			if err != nil {
 				return err
 			}
@@ -988,6 +1040,14 @@ func centralSecretCmd(f *centralFlags) *cobra.Command {
 			if err != nil || n < 1 {
 				return errors.New("version must be a positive integer")
 			}
+			if done, err := f.mediatedRollback(cmd, args, n, rollbackComment, rollbackJSON); done {
+				return err
+			}
+			release, err := centralAuthority()
+			if err != nil {
+				return err
+			}
+			defer release()
 			svc, closeFn, err := f.open(cmd)
 			if err != nil {
 				return err
@@ -1012,7 +1072,7 @@ func centralSecretCmd(f *centralFlags) *cobra.Command {
 	del := &cobra.Command{
 		Use: "delete <project> <environment> <name>", Args: cobra.ExactArgs(3), Short: "Soft-delete a secret (versions retained)",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			svc, closeFn, err := f.open(cmd)
+			svc, closeFn, err := f.openForWrite(cmd)
 			if err != nil {
 				return err
 			}
@@ -1078,12 +1138,14 @@ responsibility.`,
 			if err := centralsvc.CheckInitialized(f.db); err != nil {
 				return err
 			}
-			st, err := sqlite.Open(cmd.Context(), f.db, sqlite.Options{})
+			// KeepSchema: an older store is backed up as it is, without being migrated or adopted. The
+			// authorization and outcome are in the DSO audit ledger; nothing is written to the source.
+			st, err := sqlite.Open(cmd.Context(), f.db, sqlite.Options{KeepSchema: true})
 			if err != nil {
 				return err
 			}
 			defer func() { _ = st.Close() }()
-			path, err := centralsvc.BackupWithAudit(cmd.Context(), st, out, actorName(), centralAuditLogger())
+			path, err := st.Backup(cmd.Context(), out)
 			if err != nil {
 				return err
 			}
@@ -1093,6 +1155,15 @@ responsibility.`,
 		},
 	}
 	cmd.Flags().StringVar(&out, "out", "", "destination path for the backup (required; must not already exist)")
+	body := cmd.RunE
+	cmd.RunE = func(c *cobra.Command, args []string) error {
+		if f.db == "" || out == "" {
+			return body(c, args) // reports the missing flag; nothing is opened
+		}
+		return f.lifecycle(c, "central:backup "+centralsvc.PathRef(f.db)+" to "+centralsvc.PathRef(out), func() (string, error) {
+			return "", body(c, args)
+		})
+	}
 	return cmd
 }
 
@@ -1223,6 +1294,7 @@ func printCandidateInfo(cmd *cobra.Command, candidatePath string, info sqlite.Ca
 func centralRestoreCmd(f *centralFlags) *cobra.Command {
 	var from string
 	var dryRun, force bool
+	var cancelled, replaceUnrelated bool
 	cmd := &cobra.Command{
 		Use:   "restore",
 		Short: "Validate, and optionally perform, a restore of the central database from a backup",
@@ -1238,10 +1310,13 @@ Known limitations:
   - successful validation does not prove every secret version's ciphertext
     in the candidate is decryptable; it proves SQLite structural integrity
     and that the configured root key matches the candidate's binding.
-  - this command has no caller-specific authorization today (the authn/authz
-    design document it was planned against is not available in this
-    checkout): anyone able to run 'dso central' as the owning OS user can
-    run it.
+  - authorization is a durable record in the DSO audit ledger, not a
+    per-user permission: anyone able to run 'dso central' as the user owning
+    the ledger and store can run it.
+  - restoring an older backup migrates it to the current schema as part of the
+    restore.
+  - an active database bound to a different root key is not replaced unless
+    --replace-unrelated is given.
 
 Restore is an OFFLINE operator action. It takes an exclusive cross-process
 lock on the active database for the duration of the restore (see
@@ -1272,10 +1347,13 @@ restore event, or taking the exclusive lock.`,
 			result, err := centralsvc.Restore(cmd.Context(), centralsvc.RestoreOptions{
 				CandidatePath: from,
 				DBPath:        f.db,
-				KeyProvider:   kp,
-				DryRun:        dryRun,
-				Actor:         actorName(),
-				Logger:        centralAuditLogger(),
+
+				RefuseUnrelatedActive: !replaceUnrelated,
+
+				KeyProvider: kp,
+				DryRun:      dryRun,
+				Actor:       actorName(),
+				Logger:      centralAuditLogger(),
 				Confirm: func(info sqlite.CandidateInfo) bool {
 					printCandidateInfo(cmd, from, info)
 					if force {
@@ -1290,6 +1368,7 @@ restore event, or taking the exclusive lock.`,
 				},
 			})
 			if errors.Is(err, centralsvc.ErrRestoreNotConfirmed) {
+				cancelled = true
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Restore cancelled.")
 				return nil
 			}
@@ -1309,8 +1388,23 @@ restore event, or taking the exclusive lock.`,
 		},
 	}
 	cmd.Flags().StringVar(&from, "from", "", "path to the backup to restore from (required)")
+	cmd.Flags().BoolVar(&replaceUnrelated, "replace-unrelated", false, "allow replacing an active database that is bound to a different root key")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "validate the candidate and report the result without modifying the active database")
 	cmd.Flags().BoolVar(&force, "force", false, "skip the interactive confirmation prompt (non-interactive restore)")
+	body := cmd.RunE
+	cmd.RunE = func(c *cobra.Command, args []string) error {
+		cancelled = false
+		if dryRun || from == "" || f.db == "" {
+			return body(c, args) // validation only: the active database is not touched
+		}
+		return f.lifecycle(c, "central:restore "+centralsvc.PathRef(f.db)+" from "+centralsvc.PathRef(from), func() (string, error) {
+			err := body(c, args)
+			if cancelled {
+				return audit.SecretCancelled, err
+			}
+			return "", err
+		})
+	}
 	return cmd
 }
 

@@ -440,7 +440,7 @@ func (d *doc) editMapping(e Edit) ([]byte, error) {
 		}
 	}
 	if e.SetUsername != nil {
-		if p, ok := have["username"]; ok && !(p.val.Kind == yaml.ScalarNode && p.val.Value == *e.SetUsername) {
+		if p, ok := have["username"]; ok && (p.val.Kind != yaml.ScalarNode || p.val.Value != *e.SetUsername) {
 			q, err := quoteScalar(*e.SetUsername)
 			if err != nil {
 				return nil, err
@@ -515,7 +515,7 @@ func verify(data []byte, e Edit) error {
 	if err != nil {
 		return fmt.Errorf("internal check failed: the edited file does not parse: %w", err)
 	}
-	if e.Enable && !(st.Present && st.EnabledSet && st.Enabled) {
+	if e.Enable && (!st.Present || !st.EnabledSet || !st.Enabled) {
 		return errors.New("internal check failed: webui.enabled is not true after the edit")
 	}
 	if e.Disable && st.Present && st.EnabledSet && st.Enabled {

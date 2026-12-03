@@ -45,7 +45,7 @@ func digest(t *testing.T, path string) (string, int64, int64) {
 	if err != nil {
 		return "absent", 0, 0
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	h := sha256.New()
 	_, _ = io.Copy(h, f)
 	fi, _ := f.Stat()

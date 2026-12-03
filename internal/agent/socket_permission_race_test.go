@@ -157,7 +157,7 @@ func TestConcurrentSocketCreationNeverExposesWiderMode(t *testing.T) {
 		wg.Add(1)
 		go func(p string) {
 			defer wg.Done()
-			_, shutdown, err := StartSocketServer(ctx, p, nil, nil, zap.NewNop(), nil, nil)
+			_, shutdown, err := StartSocketServer(ctx, p, nil, nil, zap.NewNop(), nil, readyMode)
 			if err != nil {
 				t.Errorf("StartSocketServer(%s): %v", p, err)
 				return

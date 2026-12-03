@@ -192,7 +192,12 @@ func (e *refusedResult) Unwrap() []error { return []error{ErrAuthorizationRefuse
 // Authorize persists the operation's Critical record through the recorder and, only for a Durable result that
 // arrived before the effective deadline on an eligible writer, returns an Authorization that expires at that
 // same deadline. ctx cancellation also voids an unconsumed authorization.
-func (r *Recorder) Authorize(ctx context.Context, op Operation) (*Authorization, error) {
+func (r *Recorder) Authorize(ctx context.Context, op Operation) (a *Authorization, err error) {
+	defer func() {
+		if err != nil {
+			authorizationRefusals.Add(1)
+		}
+	}()
 	return r.authorizeWith(ctx, op, func(c context.Context) Result { return r.submit(c, op.event(), ClassCritical, true) })
 }
 

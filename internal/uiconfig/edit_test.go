@@ -165,7 +165,7 @@ agent:
 	i := strings.Index(out, "- dso.example.com")
 	j := strings.Index(out, "username: operator")
 	k := strings.Index(out, "# about agent")
-	if !(i < j && j < k) {
+	if i >= j || j >= k {
 		t.Fatalf("keys must follow the last list item and precede the next section's comment:\n%s", out)
 	}
 	if !strings.Contains(out, "\n\n# about agent") {

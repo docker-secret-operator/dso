@@ -517,7 +517,7 @@ func TestCentralInitialized_ControlsStillWork(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	t.Run("wiped-binding-with-project-is-adopted-by-its-key", func(t *testing.T) {
+	t.Run("wiped-binding-with-project-needs-explicit-adopt", func(t *testing.T) {
 		t.Parallel()
 		e := newCentralEnv(t)
 		for _, a := range [][]string{{"init"}, {"project", "create", "app"}} {
@@ -531,7 +531,11 @@ func TestCentralInitialized_ControlsStillWork(t *testing.T) {
 		if _, _, err := other.run(t, "", append([]string{"init"}, other.file()...)...); err != nil {
 			t.Fatal(err)
 		}
-		_, _, err := e.run(t, "", "project", "list", "--db", e.db, "--key-provider", "file", "--key-file", other.key)
+		// No ordinary command adopts it, whichever key is used.
+		if _, err := unList(t, e); !errors.Is(err, centralsvc.ErrSchemaNotCurrent) {
+			t.Fatalf("an ordinary read must not adopt: %v", err)
+		}
+		_, _, err := e.run(t, "", "adopt", "--db", e.db, "--key-provider", "file", "--key-file", other.key)
 		if !errors.Is(err, centralsvc.ErrWrongRootKey) {
 			t.Fatalf("Bind must refuse the wrong key: %v", err)
 		}
@@ -539,7 +543,10 @@ func TestCentralInitialized_ControlsStillWork(t *testing.T) {
 		if errors.As(err, &ni) {
 			t.Fatalf("an adoptable database must not be reported as not initialized: %v", err)
 		}
-		// The owner key re-establishes the binding.
+		// The owner key re-establishes the binding, explicitly.
+		if _, _, err := e.run(t, "", append([]string{"adopt"}, e.file()...)...); err != nil {
+			t.Fatal(err)
+		}
 		out, err := unList(t, e)
 		if err != nil || !strings.Contains(out, "app") {
 			t.Fatalf("the owner key could not use its database: %v %q", err, out)

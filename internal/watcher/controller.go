@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/docker-secret-operator/dso/internal/analyzer"
 	"github.com/docker-secret-operator/dso/internal/audit"
-	"github.com/docker-secret-operator/dso/internal/core"
 	eventqueue "github.com/docker-secret-operator/dso/internal/events"
 	"github.com/docker-secret-operator/dso/internal/faultinject"
 	dsoProxy "github.com/docker-secret-operator/dso/internal/proxy"
@@ -1027,12 +1025,6 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 		asyncMu.Unlock()
 	}
 	// Step 1: Identify all affected containers and their strategies
-	type restartJob struct {
-		target      *TargetContainer
-		preInjected map[string]string
-		releaseLock func()
-	}
-	projectsToRestart := make(map[string]restartJob)
 	// Locks acquired by this reload, keyed like rotationLocks. Only touched
 	// from the synchronous Range callback below.
 	heldByThisReload := make(map[string]*reloadLock)
@@ -1063,18 +1055,21 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 			}
 		}
 
-		// Signal, rolling and restart (standalone or Compose) have destination-bound delivery paths. OD-D34: Compose
-		// is bound through the same per-secret/per-destination authorization as standalone restart, scoped to this
-		// project's leader container and the secrets it declares -- not an unscoped project-wide grant.
+		// Signal, rolling and restart have destination-bound delivery paths. A Compose service is replaced the
+		// same way, one authorized container at a time from that container's own configuration (OD-D34): the
+		// project's files are never read or executed, so no other service, dependency or orphan can be touched.
 		if activeStrategy != "signal" && activeStrategy != "none" {
 			var denied error
 			if activeStrategy == "restart" || activeStrategy == "rolling" {
 				denied = replacementAuthorized(ctx, target, inspect)
+				if denied == nil {
+					denied = r.composeReplaceable(target, inspect)
+				}
 			} else {
 				denied = audit.RequireSecret(ctx, "", "")
 			}
 			if denied != nil {
-				r.Logger.Warn("Rotation not authorized for this strategy or container; nothing changed", zap.String("strategy", activeStrategy), zap.String("id", util.ShortID(target.ID)), zap.Error(denied))
+				r.Logger.Warn("Rotation not possible for this strategy or container; nothing changed", zap.String("strategy", activeStrategy), zap.String("id", util.ShortID(target.ID)), zap.Error(denied))
 				recordAsyncErr(fmt.Errorf("%s rotation: %w", activeStrategy, denied))
 				dispatched++
 				releaseLock()
@@ -1082,62 +1077,7 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 			}
 		}
 
-		// DE-DUPLICATE RESTART STRATEGY BY COMPOSE PATH
-		if target.ComposePath != "" && activeStrategy == "restart" {
-			if _, exists := projectsToRestart[target.ComposePath]; !exists {
-				// Build the pre-injected secrets map from cache.
-				//
-				// SEC: file-mode secrets (Inject.Type == "file") are excluded
-				// -- this map is merged into the `docker compose up` subprocess
-				// environment (core.RunComposeUpWithEnv), which can end up as
-				// plaintext container env vars via compose interpolation. A
-				// secret the operator configured for file-mode delivery has no
-				// business flowing through env at all.
-				preInjected := make(map[string]string)
-				if r.Cache != nil && r.Config != nil {
-					for _, sec := range r.Config.Secrets {
-						pName := sec.Provider
-						if pName == "" {
-							for name := range r.Config.Providers {
-								pName = name
-								break
-							}
-						}
-
-						injectConfig := sec.Inject
-						if injectConfig.Type == "" {
-							injectConfig = r.Config.Defaults.Inject
-						}
-						if injectConfig.Type == "file" {
-							continue
-						}
-
-						cacheKey := fmt.Sprintf("%s:%s", pName, sec.Name)
-						if data, found := r.Cache.Get(cacheKey); found {
-							for provKey, envName := range sec.Mappings {
-								if val, ok := data[envName]; ok {
-									preInjected[envName] = val
-								} else if val, ok := data[provKey]; ok {
-									preInjected[envName] = val
-								}
-							}
-						}
-					}
-				}
-				projectsToRestart[target.ComposePath] = restartJob{
-					target:      target,
-					preInjected: preInjected,
-					releaseLock: releaseLock,
-				}
-			} else {
-				// Already handled by project leader
-				releaseLock()
-			}
-			dispatched++
-			return true
-		}
-
-		// EXECUTE PER-CONTAINER STRATEGIES (NON-COMPOSE)
+		// EXECUTE PER-CONTAINER STRATEGIES
 		if activeStrategy == "signal" {
 			dispatched++
 			// M0-03: deliver the new secret FILES atomically, verify them, then
@@ -1189,6 +1129,7 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 			// (Inject.Type == "file") are collected separately into
 			// rollingFileSecrets and delivered by the gated exec delivery (N19)
 			// instead; the archive endpoint is no longer used.
+			var envErr error
 			rollingEnvs := make(map[string]string)
 			var rollingFileSecrets []rotation.FileSecretSpec
 			// SEC-P0: every env name this container's config ever maps a secret
@@ -1230,19 +1171,23 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 						continue
 					}
 					cacheKey := fmt.Sprintf("%s:%s", pName, sec.Name)
-					data, found := r.Cache.Get(cacheKey)
-					if !found {
-						continue
+					var data map[string]string
+					if r.Cache != nil {
+						data, _ = r.Cache.Get(cacheKey)
 					}
-
-					for provKey, envName := range sec.Mappings {
-						if val, ok := data[envName]; ok {
-							rollingEnvs[envName] = val
-						} else if val, ok := data[provKey]; ok {
-							rollingEnvs[envName] = val
-						}
+					if err := mergeRequiredEnv(rollingEnvs, sec.Name, sec.Mappings, data); err != nil && envErr == nil {
+						envErr = err
 					}
 				}
+			}
+			// OD-D33: a required environment secret that has no usable value aborts the rotation before any
+			// candidate exists; the managed variable is never emptied or silently dropped.
+			if envErr != nil {
+				r.Logger.Error("Rolling rotation rejected before any change", zap.String("id", util.ShortID(target.ID)), zap.Error(envErr))
+				audit.Log(ctx, "rotate", "system", r.resolveSecretProvider(secretName), secretName, target.ID, "failed")
+				recordAsyncErr(envErr)
+				releaseLock()
+				return true
 			}
 
 			// N22: a file secret the container needs but that has no usable value
@@ -1432,7 +1377,10 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 					}
 				}
 
-				err := rs.Execute(ctx, tc.ID, newEnvs, fileSecrets, managedEnvs, hTimeout)
+				err := r.unchangedSince(ctx, tc, inspect)
+				if err == nil {
+					err = rs.Execute(ctx, tc.ID, newEnvs, fileSecrets, managedEnvs, hTimeout)
+				}
 				if err != nil {
 					// AUDIT-3: compliance trail for "secret X was rotated into
 					// container Y" -- this is the point where the rolling
@@ -1650,6 +1598,7 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 				// while it was env-mode) would persist unchanged across
 				// every future recreation even after it is switched to
 				// file-mode or dropped from config entirely.
+				var envErr error
 				newEnvs := make(map[string]string)
 				managedEnvNames := make(map[string]bool)
 				if r.Cache != nil && r.Config != nil {
@@ -1690,16 +1639,19 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 						}
 
 						cacheKey := fmt.Sprintf("%s:%s", pName, sec.Name)
-						if data, found := r.Cache.Get(cacheKey); found {
-							for keyInProvider, envName := range sec.Mappings {
-								if val, ok := data[envName]; ok {
-									newEnvs[envName] = val
-								} else if val, ok := data[keyInProvider]; ok {
-									newEnvs[envName] = val
-								}
-							}
+						var data map[string]string
+						if r.Cache != nil {
+							data, _ = r.Cache.Get(cacheKey)
+						}
+						if err := mergeRequiredEnv(newEnvs, sec.Name, sec.Mappings, data); err != nil && envErr == nil {
+							envErr = err
 						}
 					}
+				}
+				if envErr != nil { // OD-D33: before any change
+					r.Logger.Error("Restart rotation refused before any change", zap.Error(envErr))
+					finish(envErr)
+					return
 				}
 
 				// N19: refuse, before ANY change (no journal record, no rename), a
@@ -1718,6 +1670,11 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 				if iderr != nil {
 					r.Logger.Error("Restart rotation refused before any change", zap.Error(iderr))
 					finish(iderr)
+					return
+				}
+				if cerr := r.unchangedSince(ctx, target, inspect); cerr != nil {
+					r.Logger.Error("Restart rotation refused before any change", zap.Error(cerr))
+					finish(cerr)
 					return
 				}
 				if jerr := r.jIntent(ctx, js, rotation.JournalEvent{
@@ -1805,6 +1762,7 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 					return
 				}
 				r.fault("restart:after_intent_create")
+				rotation.PinComposeImage(config, inspect)
 				created, err := r.cli.ContainerCreate(ctx, config, inspect.HostConfig, networkingConfig, nil, originalName)
 				if err != nil {
 					r.Logger.Error("Failed to create new container, rolling back name", zap.Error(err))
@@ -2098,72 +2056,6 @@ func (r *ReloaderController) TriggerReload(ctx context.Context, secretName strin
 		heldByThisReload[lockKey] = shared
 		return rotateTarget(target, inspect, serviceName, lockKey, shared.release)
 	})
-
-	// STAGE 2: EXECUTE DE-DUPLICATED COMPOSE RESTARTS
-	for path, job := range projectsToRestart {
-		target := job.target
-		preInjected := job.preInjected
-		releaseLock := job.releaseLock
-
-		r.Logger.Info("Triggering de-duplicated Docker Compose rotation", zap.String("path", path))
-
-		asyncWG.Add(1)
-		producerCtx, producerDone := audit.Producing(ctx)
-		go func(p string, t *TargetContainer, pi map[string]string, rl func()) {
-			defer producerDone() // runs last
-			_ = producerCtx      // registration only: this goroutine reports no event itself
-			defer asyncWG.Done()
-
-			// P2-2: releaseOnce mirrors the same idempotent-release pattern
-			// used by the rolling/restart goroutines above, so a panic
-			// recovered below and the normal-path release() call further
-			// down can never double-release this lock.
-			var released bool
-			releaseOnce := func() {
-				if !released {
-					released = true
-					rl()
-				}
-			}
-			// P2-2: converts an unexpected panic (e.g. inside
-			// core.RunComposeUpWithEnv) into an ordinary rotation failure
-			// instead of crashing the agent -- lock released exactly once,
-			// failure recorded the same way an ordinary error return does.
-			defer r.recoverRotationPanic("compose rotation", p, func(err error, _ interface{}) {
-				recordAsyncErr(err)
-				releaseOnce()
-			})()
-
-			RecordDSOAction(filepath.Base(filepath.Dir(p)))
-
-			if r.Server != nil {
-				if as, ok := r.Server.(interface{ Emit(string) }); ok {
-					as.Emit(fmt.Sprintf("\033[1;36m[DSO EXECUTION]\033[0m\nStrategy: restart (compose)\n🔄 Native rotation: Scaling %s from compose context.", p))
-				}
-			}
-
-			// Pass pre-injected secrets directly — avoids calling back into the agent socket (deadlock fix)
-			err := core.RunComposeUpWithEnv(p, []string{"-d", "--remove-orphans"}, "", false, pi)
-			releaseOnce()
-			recordAsyncErr(err)
-
-			if err != nil {
-				r.Logger.Error("Background rotation failed", zap.Error(err))
-				if r.Server != nil {
-					if as, ok := r.Server.(interface{ Emit(string) }); ok {
-						as.Emit(fmt.Sprintf("\033[1;31m[DSO ROTATION]\033[0m ❌ Background rotation failed: %s (Check agent logs for details)", p))
-					}
-				}
-			} else {
-				r.Logger.Info("Background rotation successful", zap.String("path", p))
-				if r.Server != nil {
-					if as, ok := r.Server.(interface{ Emit(string) }); ok {
-						as.Emit(fmt.Sprintf("\033[1;32m[DSO ROTATION]\033[0m ✅ Background rotation successful: %s", p))
-					}
-				}
-			}
-		}(path, target, preInjected, releaseLock)
-	}
 
 	if matchedCount == 0 {
 		msg := fmt.Sprintf("No managed containers found using secret: %s", secretName)
@@ -2630,6 +2522,7 @@ func (r *ReloaderController) executeSimpleRestart(ctx context.Context, container
 		return fmt.Errorf("executeSimpleRestart: %w", err)
 	}
 	r.fault("restart:after_intent_create")
+	rotation.PinComposeImage(cfg, inspect)
 	created, err := r.cli.ContainerCreate(ctx, cfg, inspect.HostConfig, networkingConfig, nil, originalName)
 	if err != nil {
 		// Rename back so the original container keeps its name.
@@ -2709,5 +2602,24 @@ func (r *ReloaderController) executeSimpleRestart(ctx context.Context, container
 	_ = r.cli.ContainerRemove(ctx, containerID, container.RemoveOptions{Force: true})
 	r.fault("restart:after_cleanup_before_ack")
 	r.jAck(ctx, js, rotation.JournalEvent{Transition: rotation.TrCompleted})
+	return nil
+}
+
+// ErrEnvSecretUnavailable: a required environment-mode secret has no usable value.
+var ErrEnvSecretUnavailable = errors.New("environment secret unavailable")
+
+// mergeRequiredEnv adds every mapped variable of one secret to envs. Each mapping is required: a missing or
+// empty value is an error. The error names the secret and the variable, never a value.
+func mergeRequiredEnv(envs map[string]string, secret string, mappings, data map[string]string) error {
+	for provKey, envName := range mappings {
+		val, ok := data[envName]
+		if !ok {
+			val = data[provKey]
+		}
+		if val == "" {
+			return fmt.Errorf("%w: secret %q has no value for %q; the running container is kept", ErrEnvSecretUnavailable, secret, envName)
+		}
+		envs[envName] = val
+	}
 	return nil
 }

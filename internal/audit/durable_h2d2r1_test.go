@@ -330,9 +330,9 @@ func TestH2D2R1_ForgedAuthorizationIsAlwaysRefused(t *testing.T) {
 	e := authSink(t, RecorderOptions{})
 	op := testOp(t)
 	var decoded Authorization
-	must(t, json.Unmarshal([]byte(`{"g":{"sink":{},"used":false},"G":{}}`), &decoded))
+	must(t, json.Unmarshal([]byte(`{"g":{"sink":{},"used":false},"G":{}}`), &decoded)) //nolint:staticcheck // SA9005 is the point: nothing may be decodable into this type
 	var permit LoginPermit
-	must(t, json.Unmarshal([]byte(`{"grant":{},"op":{"id":"x"}}`), &permit))
+	must(t, json.Unmarshal([]byte(`{"grant":{},"op":{"id":"x"}}`), &permit)) //nolint:staticcheck // SA9005 is the point: nothing may be decodable into this type
 	for name, a := range map[string]*Authorization{"nil": nil, "zero": {}, "literal copy": new(Authorization), "deserialized": &decoded} {
 		if err := a.Consume(context.Background(), op); !errors.Is(err, ErrAuthorizationInvalid) {
 			t.Errorf("%s authorization: %v", name, err)

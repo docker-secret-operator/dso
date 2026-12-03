@@ -67,11 +67,11 @@ func TestAuditFileCheck_Outcomes(t *testing.T) {
 
 func TestAuditFileCheck_UnreadableIsInfoNotFailure(t *testing.T) {
 	ac := newAuditFileChecks(ModeAgent, auditFileFixture(t, 1))
-	ac.read = func(string) ([]audit.Record, error) { return nil, fs.ErrPermission }
+	ac.count = func(string) (int, error) { return 0, fs.ErrPermission }
 	if c := ac.checkAuditFile(); c.Status != DoctorInfo || !strings.Contains(c.Detail, "cannot be read") {
 		t.Fatalf("%+v", c)
 	}
-	ac.read = func(string) ([]audit.Record, error) { return nil, errors.New("boom") }
+	ac.count = func(string) (int, error) { return 0, errors.New("boom") }
 	if c := ac.checkAuditFile(); c.Status != DoctorInfo {
 		t.Fatalf("%+v", c)
 	}

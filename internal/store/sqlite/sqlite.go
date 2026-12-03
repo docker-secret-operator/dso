@@ -41,6 +41,12 @@ type Options struct {
 	BusyTimeout time.Duration
 	// Migrations overrides the embedded set. Intended for tests.
 	Migrations []Migration
+	// NoMigrate opens only a database that is already at the latest schema: it never creates the file and never
+	// applies a migration. Used where a request must not change the schema as a side effect.
+	NoMigrate bool
+	// KeepSchema opens an existing database at any supported schema without creating or migrating it. Used by
+	// backup, which must not change the schema of its source.
+	KeepSchema bool
 	// Now overrides the clock. Intended for tests.
 	Now func() time.Time
 
@@ -142,6 +148,11 @@ func openStore(ctx context.Context, path string, opts Options) (*Store, error) {
 			return nil, fmt.Errorf("loading migrations: %w", err)
 		}
 	}
+	if opts.NoMigrate || opts.KeepSchema {
+		if _, err := os.Lstat(path); err != nil {
+			return nil, fmt.Errorf("opening database %s: %w", path, err)
+		}
+	}
 	if err := prepareFile(path); err != nil {
 		return nil, err
 	}
@@ -193,13 +204,55 @@ func openStore(ctx context.Context, path string, opts Options) (*Store, error) {
 		_ = lock.Close()
 		return nil, fmt.Errorf("database %s: WAL mode could not be enabled (journal_mode=%q, err=%v)", path, mode, err)
 	}
-	if err := s.migrate(ctx, path, migs); err != nil {
+	apply := s.migrate
+	if opts.NoMigrate {
+		apply = s.requireCurrentSchema
+	}
+	if opts.KeepSchema {
+		apply = s.requireSupportedSchema
+	}
+	if err := apply(ctx, path, migs); err != nil {
 		_ = db.Close()
 		_ = lock.Close()
 		return nil, err
 	}
 	return s, nil
 }
+
+// requireCurrentSchema is migrate's non-mutating counterpart: it refuses anything but the latest schema.
+func (s *Store) requireCurrentSchema(ctx context.Context, _ string, migs []Migration) error {
+	latest := 0
+	for _, m := range migs {
+		latest = max(latest, m.Version)
+	}
+	cur, err := s.SchemaVersion(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrSchemaNotCurrent, err)
+	}
+	if cur != latest {
+		return fmt.Errorf("%w: schema %d, this binary requires %d", ErrSchemaNotCurrent, cur, latest)
+	}
+	return nil
+}
+
+// requireSupportedSchema accepts any schema this binary knows and changes nothing.
+func (s *Store) requireSupportedSchema(ctx context.Context, _ string, migs []Migration) error {
+	latest := 0
+	for _, m := range migs {
+		latest = max(latest, m.Version)
+	}
+	cur, err := s.SchemaVersion(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrSchemaNotCurrent, err)
+	}
+	if cur < 1 || cur > latest {
+		return fmt.Errorf("%w: schema %d is not supported by this binary", ErrSchemaNotCurrent, cur)
+	}
+	return nil
+}
+
+// ErrSchemaNotCurrent is returned by a NoMigrate open of a database that would need a migration.
+var ErrSchemaNotCurrent = errors.New("the database schema is not current")
 
 func escapePath(p string) string {
 	// url.URL.Opaque is emitted verbatim; escape '?' '#' '%' so a path cannot

@@ -17,13 +17,12 @@ import (
 )
 
 // Without an audit authority nothing is released from the cache, and no provider is touched.
-func TestSecretEnforced_ReleaseAndDriverDeniedWithoutAuthorization(t *testing.T) {
+func TestSecretEnforced_ReleaseDeniedWithoutAuthorization(t *testing.T) {
 	s, _ := newAuthzTestServer(t)
 	s.Cache.Set("files:allowed", map[string]string{"value": syntheticAllowed})
 	secretEnforced(t)
 	for name, call := range map[string]func(*api.AgentRequest, *api.AgentResponse) error{
 		"ipc, cache hit": func(q *api.AgentRequest, r *api.AgentResponse) error { return s.getSecret(q, r, "uid:1000") },
-		"driver":         s.GetSecret,
 	} {
 		for _, store := range []bool{true, false} {
 			saved := s.Store

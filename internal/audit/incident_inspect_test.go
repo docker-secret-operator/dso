@@ -34,7 +34,7 @@ func TestInspectIncident_OpenIncidentIsReportedWithAckableIDs(t *testing.T) {
 // TestInspectIncident_NoOpenIncidentOnAFreshLedger covers the common case: a newly initialized ledger has no
 // incident and no prior acknowledgment.
 func TestInspectIncident_NoOpenIncidentOnAFreshLedger(t *testing.T) {
-	dir := t.TempDir()
+	dir := ownedDir(t)
 	p := filepath.Join(dir, "audit.jsonl")
 	if err := InitializeLedger(p); err != nil {
 		t.Fatalf("InitializeLedger: %v", err)
@@ -54,7 +54,7 @@ func TestInspectIncident_NoOpenIncidentOnAFreshLedger(t *testing.T) {
 // TestInspectIncident_MissingLedgerReportsNothingOpen covers a ledger that was never initialized at this path:
 // there is no marker to read, so there is nothing to inspect -- not an error.
 func TestInspectIncident_MissingLedgerReportsNothingOpen(t *testing.T) {
-	dir := t.TempDir()
+	dir := ownedDir(t)
 	open, lastAck, err := InspectIncident(filepath.Join(dir, "audit.jsonl"))
 	if err != nil {
 		t.Fatalf("InspectIncident on a never-initialized ledger: %v", err)

@@ -1132,3 +1132,50 @@ func recoveryGuidance(path string, walPresent bool) []string {
 	)
 	return g
 }
+
+// ErrSchemaNotCurrent reports an initialized store whose schema is older than this binary supports. Opening it
+// through the normal store would apply migrations, so it is refused until an explicitly authorized migration
+// (the administrative CLI path) has brought it up to date.
+var ErrSchemaNotCurrent = errors.New("the central store schema is not current")
+
+// CheckSchemaCurrent also requires a complete key binding, so a request cannot adopt unbound storage.
+// It reads (never modifies) the recorded schema version and reports ErrSchemaNotCurrent unless
+// it equals the latest version this binary embeds. Call it after CheckInitialized and before sqlite.Open.
+func CheckSchemaCurrent(path string) error {
+	latest, err := sqlite.LatestSchemaVersion()
+	if err != nil {
+		return fmt.Errorf("determining supported schema version: %w", err)
+	}
+	cur, bound := -1, 0
+	_, err = sqlite.InspectDatabase(path, func(q sqlite.Querier) error {
+		cur, bound = -1, 0
+		var hasMeta int
+		if err := q.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='store_meta'`).Scan(&hasMeta); err != nil {
+			return err
+		}
+		if hasMeta == 1 {
+			if err := q.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM store_meta WHERE key IN (?, ?, ?)`,
+				metaBindingVersion, metaBindingKeyID, metaBindingCanary).Scan(&bound); err != nil {
+				return err
+			}
+		}
+		var v sql.NullInt64
+		if err := q.QueryRowContext(context.Background(), `SELECT MAX(version) FROM schema_migrations`).Scan(&v); err != nil {
+			return err
+		}
+		if v.Valid {
+			cur = int(v.Int64)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrSchemaNotCurrent, err)
+	}
+	if cur != latest {
+		return fmt.Errorf("%w: schema %d, this binary requires %d; run 'dso central migrate'", ErrSchemaNotCurrent, cur, latest)
+	}
+	if bound != len(bindingKeys) {
+		return fmt.Errorf("%w: the store has no complete key binding; a request never adopts storage (run 'dso central adopt')", ErrSchemaNotCurrent)
+	}
+	return nil
+}

@@ -129,6 +129,11 @@ type openOptions struct {
 	fsFault     func(step string) error   // state-file fault injection (test seam)
 	ackLife     string                    // the lifecycle the acknowledgment request names
 	ackID       string                    // non-empty: side-effect-free acknowledgment preflight for this incident
+	// refusePending: a normal start never completes an interrupted schema activation (OD-D38): that needs the
+	// operator's explicit reconciliation.
+	refusePending bool
+	// admit, when set, may refuse the open after the whole chain was verified and before anything is mutated.
+	admit func(m stateMarker, torn bool) error
 }
 
 // auditFile is the subset of *os.File the sink needs (a seam for fault tests).
@@ -358,11 +363,13 @@ func isTornTail(b []byte) bool {
 // that the path is still the opened file, stream-verify the chain, discard a torn final line, and
 // position for append. Nothing is created, truncated or written before the lock is held. It refuses a
 // file readable or writable by group/other and a ledger whose chain does not verify.
-func OpenDurable(path string) (*DurableSink, error) { return openDurable(path, openOptions{}) }
+func OpenDurable(path string) (*DurableSink, error) {
+	return openDurable(path, openOptions{refusePending: true})
+}
 
 // OpenDurableWithOptions is OpenDurable with an explicit periodic-verification interval.
 func OpenDurableWithOptions(path string, o Options) (*DurableSink, error) {
-	return openDurable(path, openOptions{Options: o})
+	return openDurable(path, openOptions{Options: o, refusePending: true})
 }
 
 func openDurable(path string, opts openOptions) (*DurableSink, error) {
@@ -506,6 +513,14 @@ func openDurable(path string, opts openOptions) (*DurableSink, error) {
 	default:
 		return fail(fmt.Errorf("%w: marker %d/%s, ledger v%d", ErrAuditSchema, s.Version, s.Activation, cst.ver))
 	}
+	if opts.refusePending && mk.Schema.Activation == "pending" {
+		return fail(ErrActivationPending)
+	}
+	if opts.admit != nil {
+		if err := opts.admit(*mk, good < size0); err != nil {
+			return fail(err)
+		}
+	}
 	stage("marker_checked")
 	// Re-validate immediately before the only startup mutation (dropping a torn tail). Interference means
 	// nothing is truncated.
@@ -625,7 +640,7 @@ func openDurable(path string, opts openOptions) (*DurableSink, error) {
 		}
 	}
 	var ticks <-chan time.Time
-	stopTick := func() {}
+	var stopTick func()
 	if opts.tick != nil {
 		ticks, stopTick = opts.tick(interval)
 	} else {
@@ -855,7 +870,7 @@ func (d *DurableSink) appendTyped(class EventClass, ev Event, unclassified, post
 }
 
 // activateSchemaV2 appends the explicit v2 activation record (v1* -> activation -> v2*). It is unexported on
-// purpose: no production call site may switch a runtime ledger to v2 in H2-B. Activation is refused unless
+// purpose: its only production caller is ActivateSchemaV2, the explicit offline operator action (OD-D38). Activation is refused unless
 // the ledger is v1 or empty. A v2 ledger already activated stays v2; the sink never silently activates.
 func (d *DurableSink) activateSchemaV2() (Result, error) {
 	d.mu.Lock()

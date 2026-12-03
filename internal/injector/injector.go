@@ -195,6 +195,51 @@ func (ac *AgentClient) VaultSet(project, path, value string) (*api.VaultSetRespo
 	return &resp, nil
 }
 
+// VaultDelete asks the running agent to permanently remove one vault secret (OD-D37). It is never retried.
+func (ac *AgentClient) VaultDelete(project, path string) (*api.VaultDeleteResponse, error) {
+	var resp api.VaultDeleteResponse
+	if err := ac.client.Call("Agent.VaultDelete", &api.VaultDeleteRequest{Project: project, Path: path}, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// CentralGet asks the running agent to disclose one central secret version.
+func (ac *AgentClient) CentralGet(req *api.CentralGetRequest) (*api.CentralGetResponse, error) {
+	var resp api.CentralGetResponse
+	if err := ac.client.Call("Agent.CentralGet", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// CentralRollback asks the running agent to roll one central secret back. It is never retried.
+func (ac *AgentClient) CentralRollback(req *api.CentralRollbackRequest) (*api.CentralRollbackResponse, error) {
+	var resp api.CentralRollbackResponse
+	if err := ac.client.Call("Agent.CentralRollback", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// InjectSecret asks the running agent to write one value into one container (OD-D41). It is never retried.
+func (ac *AgentClient) InjectSecret(req *api.InjectRequest) (*api.InjectResponse, error) {
+	var resp api.InjectResponse
+	if err := ac.client.Call("Agent.InjectSecret", req, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// VaultGetFor is VaultGet with the delivery destination recorded in the authorization.
+func (ac *AgentClient) VaultGetFor(project, path, destination string) (*api.VaultGetResponse, error) {
+	var resp api.VaultGetResponse
+	if err := ac.client.Call("Agent.VaultGet", &api.VaultGetRequest{Project: project, Path: path, Destination: destination}, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
 // VaultList asks the running agent for one project's secret names, without disclosing any value (H2-D.6).
 func (ac *AgentClient) VaultList(project string) (*api.VaultListResponse, error) {
 	var resp api.VaultListResponse

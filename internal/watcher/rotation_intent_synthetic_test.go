@@ -205,8 +205,11 @@ func TestRotationIntent_RestartRefusedBeforeAnyChange(t *testing.T) {
 		"rolling with a second secret": {"db", []string{"orig-1"}, func(g *restartRig) {
 			g.r.Targets.Store("orig-1", &TargetContainer{ID: "orig-1", Strategy: "rolling", Secrets: []string{"db", "api"}})
 		}},
-		"compose service": {"db", []string{"orig-1"}, func(g *restartRig) {
-			g.r.Targets.Store("orig-1", &TargetContainer{ID: "orig-1", Strategy: "restart", Secrets: []string{"db"}, ComposePath: "/nonexistent/compose.yaml"})
+		"compose service outside the destinations": {"db", []string{"other"}, func(g *restartRig) {
+			g.r.Targets.Store("orig-1", composeTarget("db"))
+		}},
+		"compose service of another secret": {"api", []string{"orig-1"}, func(g *restartRig) {
+			g.r.Targets.Store("orig-1", composeTarget("db"))
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -303,6 +306,26 @@ func TestRotationIntent_RollingFailureHasNoFallbackRestart(t *testing.T) {
 	for _, change := range []string{"/containers/orig-1/rename", "/containers/orig-1/stop", "DELETE /v1.44/containers/orig-1"} {
 		if g.d.calls(change) != 0 {
 			t.Fatal("the original was changed:", g.d.log)
+		}
+	}
+}
+
+func composeTarget(secrets ...string) *TargetContainer {
+	return &TargetContainer{ID: "orig-1", Strategy: "restart", Secrets: secrets, ComposePath: "/nonexistent/compose.yaml"}
+}
+
+// An authorized Compose service is replaced like any container: only that container is created, the compose
+// file is never read (it does not exist) and nothing else is stopped or removed.
+func TestRotationIntent_ComposeServiceReplacesOnlyTheAuthorizedContainer(t *testing.T) {
+	g, err, _, injected := authorizedRestart(t, "db", []string{"orig-1"}, func(g *restartRig) {
+		g.r.Targets.Store("orig-1", composeTarget("db"))
+	})
+	if err != nil || len(injected) == 0 || g.d.calls("/containers/create") != 1 {
+		t.Fatal(err, injected, g.d.calls("/containers/create"))
+	}
+	for _, id := range injected {
+		if id == "orig-1" {
+			t.Fatal("delivered into the replaced container")
 		}
 	}
 }

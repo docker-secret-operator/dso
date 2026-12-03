@@ -317,6 +317,7 @@ func TestTriggerReload_SiblingReplicasShareTheReloadLock(t *testing.T) {
 			"com.docker.compose.project": "proj",
 			"com.docker.compose.service": "app",
 		}
+		composeEnv(&in, "db")
 		bodies[id], _ = json.Marshal(in)
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -337,6 +338,7 @@ func TestTriggerReload_SiblingReplicasShareTheReloadLock(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	r := newMockController(t, handler)
+	withComposeMappings(r, "db")
 	for id := range inspectCalls {
 		r.Targets.Store(id, &TargetContainer{ID: id, Strategy: "restart", Secrets: []string{"db"}})
 	}

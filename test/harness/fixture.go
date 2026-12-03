@@ -56,7 +56,6 @@ func (r Root) AgentArgs(apiAddr, metricsAddr string) []string {
 	return []string{
 		"--config", "dso.yaml", "agent",
 		"--socket", filepath.Join(r.Sock, "dso.sock"),
-		"--driver-socket", filepath.Join(r.Sock, "driver.sock"),
 		"--api-addr", apiAddr, "--metrics-addr", metricsAddr,
 	}
 }

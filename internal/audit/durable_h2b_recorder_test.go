@@ -390,7 +390,7 @@ func BenchmarkEnqueueAdmission(b *testing.B) {
 	if err != nil {
 		b.Skip(err)
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 	r, err := NewRecorder(d, RecorderOptions{})
 	if err != nil {
 		b.Fatal(err)

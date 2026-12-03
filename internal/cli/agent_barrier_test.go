@@ -26,10 +26,10 @@ func TestAgentBarrier_RequiredFromTheStartOfAgentAudit(t *testing.T) {
 		_, _, err := startAgentAudit(zap.NewNop(), filepath.Join(dir, "audit.jsonl")) // refused: not initialized
 		after := audit.Admit(audit.AdmitSecretRelease)
 		if before != nil || err == nil || !errors.Is(after, audit.ErrNotAdmitted) {
-			os.Stdout.WriteString("BARRIER-MISSING\n")
+			_, _ = os.Stdout.WriteString("BARRIER-MISSING\n")
 			os.Exit(3)
 		}
-		os.Stdout.WriteString("BARRIER-OK\n")
+		_, _ = os.Stdout.WriteString("BARRIER-OK\n")
 		os.Exit(0)
 	}
 	dir := t.TempDir()

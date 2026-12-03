@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"os"
 	"reflect"
 	"regexp"
 	"strings"
@@ -1147,7 +1149,8 @@ func (s *RESTServer) handleAuditVerify(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 
-	recs, err := audit.ReadVerified(path)
+	count, tipSeq := 0, uint64(0)
+	err := audit.StreamVerified(path, func(r audit.Record) error { count, tipSeq = count+1, r.Seq; return nil })
 	if err != nil {
 		if errors.Is(err, audit.ErrChain) {
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -1163,11 +1166,6 @@ func (s *RESTServer) handleAuditVerify(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 
-	count := len(recs)
-	var tipSeq uint64
-	if count > 0 {
-		tipSeq = recs[count-1].Seq
-	}
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"status":       "verified",
 		"record_count": count,
@@ -1186,21 +1184,20 @@ func (s *RESTServer) handleAuditExport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Durable audit is not enabled", http.StatusServiceUnavailable)
 		return
 	}
-	recs, err := audit.ReadVerified(path)
+	// Verified while staged in a private temporary file: nothing is sent unless the whole chain verified.
+	spool, err := audit.SpoolVerified(path, "", 0, func(w io.Writer, rec audit.Record) error {
+		return json.NewEncoder(w).Encode(rec) // #nosec G117 -- Record carries the secret name only
+	})
 	if err != nil {
 		s.Logger.Error("Durable audit export refused: chain verification failed", zap.Error(err))
 		http.Error(w, "Audit chain verification failed", http.StatusInternalServerError)
 		return
 	}
+	defer func() { _ = spool.Close(); _ = os.Remove(spool.Name()) }()
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Content-Disposition", `attachment; filename="dso-audit.ndjson"`)
 	w.Header().Set("Cache-Control", "no-store")
-	enc := json.NewEncoder(w)
-	for _, rec := range recs {
-		if err := enc.Encode(rec); err != nil { // #nosec G117 -- Record carries the secret name only
-			return
-		}
-	}
+	_, _ = io.Copy(w, spool)
 }
 
 // sessionView is the wire shape for one entry in GET /api/sessions.

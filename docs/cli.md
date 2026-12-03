@@ -1383,7 +1383,6 @@ This is the process that the `dso-agent` systemd service executes. Not intended 
 | Flag | Default | Description |
 |---|---|---|
 | `--socket` | `/var/run/dso.sock` | IPC socket path |
-| `--driver-socket` | `/run/docker/plugins/dso.sock` | Docker V2 plugin socket |
 | `--api-addr` | `:8471` | REST API address for health/monitoring |
 
 ---

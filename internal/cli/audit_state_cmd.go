@@ -29,13 +29,15 @@ type auditStateJSON struct {
 
 // auditStateDeps are injected so that tests never need root or a real installation.
 type auditStateDeps struct {
-	euid  func() int
-	init  func(path string) error
-	adopt func(path string, req audit.AdoptRequest) error
+	euid     func() int
+	init     func(path string) error
+	adopt    func(path string, req audit.AdoptRequest) error
+	activate func(path string, resumePending bool) (alreadyActive bool, err error)
 }
 
 func defaultAuditStateDeps() auditStateDeps {
-	return auditStateDeps{euid: os.Geteuid, init: audit.InitializeLedger, adopt: audit.AdoptLegacyLedger}
+	return auditStateDeps{euid: os.Geteuid, init: audit.InitializeLedger, adopt: audit.AdoptLegacyLedger,
+		activate: audit.ActivateSchemaV2}
 }
 
 // auditStateCode maps an error to a stable code; error texts (which can contain paths) are not printed.
@@ -44,6 +46,8 @@ func auditStateCode(err error) string {
 		err  error
 		code string
 	}{
+		{audit.ErrActivationUncertain, "activation_uncertain"}, {audit.ErrActivationPending, "activation_pending"},
+		{audit.ErrActivationRefused, "activation_refused"}, {audit.ErrAuditNotInitialized, "not_initialized"},
 		{audit.ErrNotAuthorized, "not_authorized"}, {audit.ErrAuditAlreadyInitialized, "already_initialized"},
 		{audit.ErrAdoptionRefused, "adoption_refused"}, {audit.ErrAuditUnexpectedState, "unexpected_existing_state"},
 		{audit.ErrAuditLocked, "ledger_owned_by_another_process"}, {audit.ErrAuditUnsafePath, "unsafe_path"},
@@ -68,6 +72,10 @@ var auditStateText = map[string]string{
 	"state_marker_problem":            "the state marker could not be examined or published",
 	"path_missing":                    "the state directory (or the ledger to adopt) does not exist; it is not created",
 	"failed":                          "the operation failed; inspect the state before retrying",
+	"not_initialized":                 "there is no initialized audit state here",
+	"activation_refused":              "schema v2 activation needs a verified ledger with a cleanly stopped writer, no open incident and no torn tail; nothing was activated",
+	"activation_pending":              "an earlier activation was interrupted; inspect the state, then re-run with --resume-pending",
+	"activation_uncertain":            "activation did not complete and its outcome is uncertain; do not repeat it blindly: run 'dso audit status' and reconcile",
 }
 
 func reportAuditState(out io.Writer, asJSON bool, status, code string) error {
@@ -97,6 +105,7 @@ func newAuditStateCmds(deps auditStateDeps) []*cobra.Command {
 		records                uint64
 		newInstall, provenance bool
 		asJSON                 bool
+		v2, confirmed, resume  bool
 	)
 	// run applies the checks common to both commands, then the operation.
 	run := func(cmd *cobra.Command, confirmed bool, status string, op func() error) error {
@@ -131,10 +140,57 @@ initialization (an empty ledger without a marker) is completed.
 This is not recovery. Do not use it to replace state that was lost: record that
 loss and follow your recovery procedure.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return run(cmd, newInstall, "initialized", func() error { return deps.init(ledger) })
+			status := "initialized"
+			if v2 {
+				status = "initialized with schema v2"
+			}
+			return run(cmd, newInstall, status, func() error {
+				if err := deps.init(ledger); err != nil {
+					return err
+				}
+				if !v2 {
+					return nil
+				}
+				// A failure here leaves a valid initialized v1 state, which authorizes nothing; 'activate-v2'
+				// completes it.
+				_, err := deps.activate(ledger, false)
+				return err
+			})
 		},
 	}
 	initCmd.Flags().BoolVar(&newInstall, "confirm-new-installation", false, "confirm that this is a new installation with no earlier audit history")
+	initCmd.Flags().BoolVar(&v2, "schema-v2", false, "also activate schema v2, required for per-operation authorization")
+	activateCmd := &cobra.Command{
+		Use:   "activate-v2",
+		Short: "Activate audit schema v2 on an initialized ledger (root, offline, explicit, one-way)",
+		Args:  cobra.NoArgs,
+		Long: `Appends the explicit schema v2 activation record to an initialized ledger. Stop
+the agent first: the command takes exclusive ownership. It verifies the whole
+chain and refuses, changing no ledger byte, unless the previous writer stopped
+cleanly, there is no open incident and there is no torn tail. Existing v1
+records are never rewritten. Activation cannot be undone, and releases that do
+not understand schema v2 cannot use the ledger afterwards. It never runs at
+agent startup. On an already activated ledger it changes nothing.
+
+If an activation was interrupted the agent refuses to start. Inspect the state,
+then re-run with --resume-pending. An uncertain failure must be reconciled, not
+repeated blindly.`,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			status := "schema v2 activated"
+			return run(cmd, confirmed, "activation complete", func() error {
+				already, err := deps.activate(ledger, resume)
+				if err == nil {
+					if already {
+						status = "schema v2 was already active; nothing was changed"
+					}
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "%s\n", status)
+				}
+				return err
+			})
+		},
+	}
+	activateCmd.Flags().BoolVar(&confirmed, "confirm-activation", false, "confirm the one-way schema v2 activation of this ledger")
+	activateCmd.Flags().BoolVar(&resume, "resume-pending", false, "reconcile an interrupted activation")
 	adoptCmd := &cobra.Command{
 		Use:   "adopt",
 		Short: "Adopt a legacy audit ledger (root, host-local, explicit)",
@@ -156,10 +212,10 @@ independently stored earlier record count and hash, compare it first.`,
 	adoptCmd.Flags().Uint64Var(&records, "expect-records", 0, "the record count of the ledger you inspected")
 	adoptCmd.Flags().StringVar(&tip, "expect-tip", "", "the tip hash (64 lowercase hex) of the ledger you inspected")
 	adoptCmd.Flags().BoolVar(&provenance, "confirm-legacy-provenance", false, "confirm that this ledger is this installation's own legacy audit history")
-	for _, c := range []*cobra.Command{initCmd, adoptCmd} {
+	for _, c := range []*cobra.Command{initCmd, adoptCmd, activateCmd} {
 		c.Flags().StringVar(&ledger, "ledger", "", "absolute path of the audit ledger (no default)")
 		c.Flags().BoolVar(&asJSON, "json", false, "print the result as one JSON document")
 		c.SilenceUsage = true
 	}
-	return []*cobra.Command{initCmd, adoptCmd}
+	return []*cobra.Command{initCmd, adoptCmd, activateCmd}
 }

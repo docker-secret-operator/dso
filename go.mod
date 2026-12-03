@@ -15,7 +15,7 @@ require (
 	github.com/containerd/errdefs v1.0.0
 	github.com/docker/docker v28.5.2+incompatible
 	github.com/docker/go-connections v0.6.0
-	github.com/gorilla/websocket v1.5.3
+	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 	github.com/hashicorp/go-plugin v1.7.0
 	github.com/hashicorp/vault/api v1.16.0
 	github.com/huaweicloud/huaweicloud-sdk-go-v3 v0.1.193

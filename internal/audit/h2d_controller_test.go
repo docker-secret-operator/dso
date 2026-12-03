@@ -281,7 +281,7 @@ func TestGate_DemotionIsPermanent(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.change(sink)
-			if g.Mode() != c.mode || g.Mode() != c.mode {
+			if g.Mode() != c.mode {
 				t.Fatal(g.Mode())
 			}
 			assertDenied(t, g)

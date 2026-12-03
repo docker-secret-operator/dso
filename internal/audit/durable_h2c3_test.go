@@ -448,7 +448,7 @@ func TestH2C_InterruptedActivationNeverRevertsToV1(t *testing.T) {
 	check(t, dirB, pB)
 }
 
-func TestH2C_NoProductionActivationPathExists(t *testing.T) {
+func TestH2C_ActivationHasExactlyOneProductionCaller(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	must(t, err)
 	uses := 0
@@ -467,7 +467,7 @@ func TestH2C_NoProductionActivationPathExists(t *testing.T) {
 		}
 		uses += n
 	}
-	if uses != 1 { // only the definition: no production caller
+	if uses != 2 { // the definition and the explicit offline ActivateSchemaV2 (OD-D38)
 		t.Fatalf("activateSchemaV2 is referenced %d times outside tests", uses)
 	}
 }

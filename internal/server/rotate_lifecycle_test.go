@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"github.com/docker-secret-operator/dso/internal/agent"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -30,7 +31,13 @@ type dockerCalls struct {
 	mu    sync.Mutex
 	calls []string
 	abort int // create requests aborted by the client (ctx cancelled)
+	// healthGate holds every health inspection of the replacement while closed-over by "health-gated"; once
+	// openHealth is called they answer healthy.
+	healthGate chan struct{}
+	gateOnce   sync.Once
 }
+
+func (d *dockerCalls) openHealth() { d.gateOnce.Do(func() { close(d.healthGate) }) }
 
 func (d *dockerCalls) add(s string) { d.mu.Lock(); d.calls = append(d.calls, s); d.mu.Unlock() }
 func (d *dockerCalls) count(sub string) int {
@@ -106,6 +113,8 @@ type rotationOpts struct {
 	// container (the only call that makes a rollback count as successful), so a failed
 	// proxy swap cannot be rolled back. No other request is affected.
 	failRollbackStart bool
+	// strategy overrides the target's strategy ("restart" when empty).
+	strategy string
 }
 
 func rotationFixtureOpts(t *testing.T, createMode string, o rotationOpts) (*RESTServer, *httptest.Server, *dockerCalls) {
@@ -134,7 +143,7 @@ func rotationFixtureOpts(t *testing.T, createMode string, o rotationOpts) (*REST
 	healthyJSON, _ := json.Marshal(healthy)
 	createJSON, _ := json.Marshal(container.CreateResponse{ID: newID})
 
-	calls := &dockerCalls{}
+	calls := &dockerCalls{healthGate: make(chan struct{})}
 	release := make(chan struct{})
 	docker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
@@ -155,6 +164,13 @@ func rotationFixtureOpts(t *testing.T, createMode string, o rotationOpts) (*REST
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(inspectJSON)
 		case r.Method == http.MethodGet && strings.Contains(p, "/containers/"+newID+"/json"):
+			if createMode == "health-gated" {
+				select {
+				case <-calls.healthGate:
+				case <-r.Context().Done():
+					return
+				}
+			}
 			if createMode == "health-hang" {
 				_, _ = io.Copy(io.Discard, r.Body)
 				select {
@@ -197,6 +213,7 @@ func rotationFixtureOpts(t *testing.T, createMode string, o rotationOpts) (*REST
 	}))
 	t.Cleanup(docker.Close)
 	t.Cleanup(func() { close(release) }) // runs before docker.Close: never leave a handler blocked
+	t.Cleanup(calls.openHealth)
 	t.Setenv("DOCKER_HOST", "tcp://"+strings.TrimPrefix(docker.URL, "http://"))
 
 	rc, err := watcher.NewReloaderController(zap.NewNop())
@@ -217,11 +234,19 @@ func rotationFixtureOpts(t *testing.T, createMode string, o rotationOpts) (*REST
 		rc.ProxyManager = dsoProxy.NewManager(zap.NewNop())
 		t.Cleanup(func() { _ = rc.ProxyManager.Stop(0) })
 	}
-	rc.Targets.Store(origID, &watcher.TargetContainer{ID: origID, Strategy: "restart", Secrets: []string{"db"}})
+	strategy := o.strategy
+	if strategy == "" {
+		strategy = "restart"
+	}
+	rc.Targets.Store(origID, &watcher.TargetContainer{ID: origID, Strategy: strategy, Secrets: []string{"db"}})
 
 	s := createTestRESTServer()
 	s.Config = cfg
 	s.Reloader = rc
+	// OD-D33: a replacement needs every mapped environment value, so the rotation has one to deliver.
+	cache := agent.NewSecretCache(time.Minute)
+	cache.Set("vault:db", map[string]string{"value": "synthetic-rotated-value"})
+	s.Cache, rc.Cache = cache, cache
 	wireEngine(t, s) // the only rotation path: the real managed engine
 	ts := httptest.NewServer(s)
 	t.Cleanup(ts.Close)

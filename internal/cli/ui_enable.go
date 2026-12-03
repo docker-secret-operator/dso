@@ -174,14 +174,6 @@ func (e uiMutateEnv) printf(f string, a ...any) { _, _ = fmt.Fprintf(e.out, f, a
 
 func yes(s string) bool { return s == "y" || s == "yes" }
 
-// dockerDSOLine renders the command a user should run, in the repository's required form.
-func dockerDSOLine(args []string) string {
-	if len(args) > 0 && args[0] == "dso" {
-		args = args[1:]
-	}
-	return "docker dso " + strings.Join(args, " ")
-}
-
 // ---- shared preparation --------------------------------------------------------
 
 type uiChange struct {
@@ -224,7 +216,7 @@ func prepareChange(ctx context.Context, env uiMutateEnv, r uiReport, tolerateWeb
 	if c.validErr != nil {
 		msg := strings.TrimPrefix(c.validErr.Error(), "validation failed: ")
 		webui := strings.HasPrefix(msg, "webui.")
-		if !(webui && tolerateWebUIProblem) {
+		if !webui || !tolerateWebUIProblem {
 			if webui {
 				return c, false, fmt.Errorf("the Web UI configuration is invalid (%s); nothing was changed. To replace its credentials explicitly, run: docker dso ui enable --reset-password", msg)
 			}
@@ -451,7 +443,7 @@ func writeConfigReporting(env uiMutateEnv, path string, orig, updated []byte, do
 }
 
 func runUIEnable(ctx context.Context, env uiMutateEnv, o uiEnableOptions) error {
-	if err := o.restartFlags.validate(); err != nil {
+	if err := o.validate(); err != nil {
 		return err
 	}
 	if o.passwordStdin && o.passwordFile != "" {
@@ -590,7 +582,7 @@ type uiDisableOptions struct {
 }
 
 func runUIDisable(ctx context.Context, env uiMutateEnv, o uiDisableOptions) error {
-	if err := o.restartFlags.validate(); err != nil {
+	if err := o.validate(); err != nil {
 		return err
 	}
 	env.printf("\nDSO Web UI -- disable\n\n")
@@ -607,7 +599,7 @@ func runUIDisable(ctx context.Context, env uiMutateEnv, o uiDisableOptions) erro
 	enabled := st.Present && st.EnabledSet && st.Enabled
 	hasCreds := st.UsernameSet || st.HashSet
 	switch {
-	case !enabled && !(o.purge && hasCreds):
+	case !enabled && (!o.purge || !hasCreds):
 		env.printf("The Web UI is already disabled in the configuration; nothing was changed.\n")
 	default:
 		if o.purge && hasCreds && !o.yes {

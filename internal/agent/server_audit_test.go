@@ -69,7 +69,7 @@ func TestGetSecret_AuditLogsOnCacheHit(t *testing.T) {
 
 	req := &api.AgentRequest{Provider: "vault", Secret: "db_password"}
 	resp := &api.AgentResponse{}
-	if err := s.GetSecret(req, resp); err != nil {
+	if err := s.getSecret(req, resp, "agent"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -107,7 +107,7 @@ func TestGetSecret_AuditLogsOnProviderFailure(t *testing.T) {
 
 	req := &api.AgentRequest{Provider: "nonexistent-provider-type", Secret: "whatever"}
 	resp := &api.AgentResponse{}
-	if err := s.GetSecret(req, resp); err == nil {
+	if err := s.getSecret(req, resp, "agent"); err == nil {
 		t.Fatal("expected an error for an unknown provider type")
 	}
 
@@ -117,30 +117,6 @@ func TestGetSecret_AuditLogsOnProviderFailure(t *testing.T) {
 	}
 	if !strings.Contains(out, `"status":"failed"`) {
 		t.Errorf("expected audit log to record failed status, got: %s", out)
-	}
-}
-
-// TestGetSecret_HTTPDriverPathAttributesDistinctUser confirms the exported
-// AgentServer.GetSecret (reachable directly from StartDriverServer's HTTP
-// path, which has no SO_PEERCRED/peer-identity concept of its own) attributes
-// audit entries to "docker-secret-driver" -- a real, identifiable caller,
-// distinct from the Unix-socket RPC path's resolved peer identity -- rather
-// than the old undifferentiated "agent" placeholder both paths used to share.
-func TestGetSecret_HTTPDriverPathAttributesDistinctUser(t *testing.T) {
-	buf := captureAuditLog(t)
-	s := newTestAgentServer(t)
-	authorizeVaultDBPassword(s.Config)
-	s.Cache.Set("vault:db_password", map[string]string{"value": "hunter2"})
-
-	req := &api.AgentRequest{Provider: "vault", Secret: "db_password"}
-	resp := &api.AgentResponse{}
-	if err := s.GetSecret(req, resp); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	out := buf.String()
-	if !strings.Contains(out, `"user":"docker-secret-driver"`) {
-		t.Errorf(`expected audit log to record user "docker-secret-driver", got: %s`, out)
 	}
 }
 
@@ -166,7 +142,7 @@ func TestStartSocketServer_AuditLogsRealPeerIdentity(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	_, shutdown, err := StartSocketServer(ctx, socketPath, cache, store, zap.NewNop(), cfg, nil)
+	_, shutdown, err := StartSocketServer(ctx, socketPath, cache, store, zap.NewNop(), cfg, readyMode)
 	if err != nil {
 		t.Fatalf("StartSocketServer failed: %v", err)
 	}

@@ -254,9 +254,12 @@ func TestH2DR1_AuditCallSitesAreKnown(t *testing.T) {
 		}
 		return err
 	}))
-	// agent/server.go: +3 for VaultGet/VaultSet/VaultList (H2-D.6) and InterruptOperation (H2-D.5).
+	// watcher/controller.go: +1 rolling refusal for a missing environment secret (OD-D33), reported from the
+	// dispatching goroutine, which is already a registered producer.
+	// agent/server.go: -1 with the removed secret driver (OD-D42); +1 cancellation outcome (OD-D45); +1 InterruptOperation (H2-D.5). Vault operations record through ReleaseSecretScoped,
+	// which registers its own producer, so vault listing no longer has a direct report.
 	// server/rest.go: +1 for handleEmergencyAccessRemoval (H2-D.5). Both reviewed in this session.
-	want := map[string]int{"agent/server.go": 12, "server/rest.go": 7, "watcher/controller.go": 7, "watcher/signal_rotation.go": 2}
+	want := map[string]int{"agent/server.go": 11, "server/rest.go": 7, "watcher/controller.go": 8, "watcher/signal_rotation.go": 2}
 	var lines []string
 	for f, n := range got {
 		lines = append(lines, f+"="+strconv.Itoa(n))

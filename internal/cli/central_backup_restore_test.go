@@ -2,14 +2,10 @@ package cli
 
 import (
 	"context"
-	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"go.uber.org/zap"
-	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/docker-secret-operator/dso/internal/store"
 	"github.com/docker-secret-operator/dso/internal/store/sqlite"
@@ -409,95 +405,23 @@ func TestCentralRestoreCmd_OfflineWarning_InHelpAndPrompt(t *testing.T) {
 	}
 }
 
-// TestCentralBackupCmd_RecordsBackupSuccessEventInActiveDatabaseOnly proves
-// the CLI wiring: the event is in the active database, not in the backup.
-func TestCentralBackupCmd_RecordsBackupSuccessEventInActiveDatabaseOnly(t *testing.T) {
+// Backup is recorded in the DSO audit ledger, not in the store: neither a successful nor a failed backup writes
+// anything to the source's audit table (OD-D50).
+func TestCentralBackupCmd_WritesNothingToTheSourceDatabase(t *testing.T) {
 	e := newCentralEnv(t)
 	if _, _, err := e.run(t, "", append([]string{"init"}, e.file()...)...); err != nil {
 		t.Fatal(err)
 	}
+	before := len(auditEventsAt(t, e.db))
 	out := filepath.Join(e.dir, "backups", "out.db")
 	if _, _, err := e.run(t, "", append([]string{"backup", "--out", out}, e.file()...)...); err != nil {
 		t.Fatal(err)
 	}
-	count := func(evs []store.AuditEvent) (n int) {
-		for _, ev := range evs {
-			if ev.EventType == store.AuditBackup {
-				n++
-				if ev.Outcome != store.AuditSuccess || ev.ReasonCategory != "" {
-					t.Fatalf("unexpected backup event %+v", ev)
-				}
-			}
-		}
-		return n
+	if _, _, err := e.run(t, "", append([]string{"backup", "--out", out}, e.file()...)...); err == nil {
+		t.Fatal("an existing destination was overwritten")
 	}
-	if n := count(auditEventsAt(t, e.db)); n != 1 {
-		t.Fatalf("expected one backup event in the active database, got %d", n)
-	}
-	if n := count(auditEventsAt(t, out)); n != 0 {
-		t.Fatalf("the backup file must not describe its own creation, got %d backup events", n)
-	}
-}
-
-// TestCentralBackupCmd_FailureIsAuditedAsDestinationExists covers a failed
-// backup being recorded through the real CLI path.
-func TestCentralBackupCmd_FailureIsAuditedAsDestinationExists(t *testing.T) {
-	e := newCentralEnv(t)
-	if _, _, err := e.run(t, "", append([]string{"init"}, e.file()...)...); err != nil {
-		t.Fatal(err)
-	}
-	out := filepath.Join(e.dir, "backups", "out.db")
-	for i := 0; i < 2; i++ {
-		_, _, _ = e.run(t, "", append([]string{"backup", "--out", out}, e.file()...)...)
-	}
-	evs := auditEventsAt(t, e.db)
-	last := evs[len(evs)-1]
-	if last.EventType != store.AuditBackup || last.Outcome != store.AuditFailure || last.ReasonCategory != store.AuditReasonDestinationExists {
-		t.Fatalf("unexpected last event %+v", last)
-	}
-}
-
-// TestCentralBackupCmd_RealAuditPersistenceFailureIsLoggedAndBackupSucceeds
-// forces a genuine persistence failure (a database trigger that rejects
-// backup events) and checks the backup still succeeds, the failure is logged
-// at Error level through the CLI audit logger, and no secret material is in
-// the entry.
-func TestCentralBackupCmd_RealAuditPersistenceFailureIsLoggedAndBackupSucceeds(t *testing.T) {
-	e := newCentralEnv(t)
-	if _, _, err := e.run(t, "", append([]string{"init"}, e.file()...)...); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := sql.Open("sqlite", "file:"+e.db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := raw.Exec(`CREATE TRIGGER reject_backup_events BEFORE INSERT ON audit_events
-		WHEN NEW.event_type = 'backup' BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END`); err != nil {
-		t.Fatal(err)
-	}
-	_ = raw.Close()
-
-	core, logs := observer.New(zap.DebugLevel)
-	centralAuditLoggerOverride = zap.New(core)
-	defer func() { centralAuditLoggerOverride = nil }()
-
-	out := filepath.Join(e.dir, "backups", "out.db")
-	stdout, _, err := e.run(t, "", append([]string{"backup", "--out", out}, e.file()...)...)
-	if err != nil {
-		t.Fatalf("backup result must be unaffected by an audit persistence failure: %v", err)
-	}
-	if !strings.Contains(stdout, out) {
-		t.Fatalf("expected the backup path in output, got %q", stdout)
-	}
-	if _, statErr := os.Stat(out); statErr != nil {
-		t.Fatal(statErr)
-	}
-	errs := logs.FilterLevelExact(zap.ErrorLevel).All()
-	if len(errs) != 1 {
-		t.Fatalf("expected exactly one Error-level entry, got %d", len(errs))
-	}
-	if errs[0].ContextMap()["event_type"] != "backup" {
-		t.Fatalf("unexpected log fields %v", errs[0].ContextMap())
+	if after := len(auditEventsAt(t, e.db)); after != before {
+		t.Fatalf("backup wrote %d event(s) to its source", after-before)
 	}
 }
 

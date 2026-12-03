@@ -151,6 +151,12 @@ func TestEmergencyAccessRemoval_RevokesEveryoneIncludingTheCaller(t *testing.T) 
 		t.Fatalf("got %+v err=%v, want status=ok revoked=2", body, err)
 	}
 
+	// OD-D46: this is session revocation only. The bearer credential is a separate, long-lived credential of the
+	// same operator and keeps working; a later login succeeds.
+	if bw := do(s, http.MethodGet, "/api/secrets", map[string]string{"Authorization": "Bearer " + policyTestToken}); bw.Code != http.StatusOK {
+		t.Fatalf("bearer after emergency revoke = %d", bw.Code)
+	}
+
 	// Both sessions, the caller's own included, must now be invalid.
 	for _, c := range []*http.Cookie{c1, c2} {
 		if sw := do(s, http.MethodGet, "/api/auth/session", nil, c); sw.Code != http.StatusUnauthorized {

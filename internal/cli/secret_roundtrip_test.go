@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"github.com/docker-secret-operator/dso/internal/auditgate"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,7 +34,7 @@ func isolatedVault(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(shortDir) })
 	socketPath := filepath.Join(shortDir, "a.sock")
 	ctx, cancel := context.WithCancel(context.Background())
-	_, shutdown, err := agent.StartSocketServer(ctx, socketPath, nil, nil, zap.NewNop(), nil, nil)
+	_, shutdown, err := agent.StartSocketServer(ctx, socketPath, nil, nil, zap.NewNop(), nil, readyMode)
 	if err != nil {
 		cancel()
 		t.Fatalf("StartSocketServer: %v", err)
@@ -235,3 +236,5 @@ func TestSecretGet_RevealPrintsExactValue_AndErrorsStayRedacted(t *testing.T) {
 		t.Fatalf("secret list leaked a value: %q %q", out, errOut)
 	}
 }
+
+func readyMode() auditgate.Mode { return auditgate.ModeReadyFoundation }
