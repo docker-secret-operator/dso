@@ -260,8 +260,10 @@ func TestPrepareVerifiedLaunch_ManifestEntryProblems(t *testing.T) {
 
 func TestPrepareLaunch_SkipVerifyUsesPlainPath(t *testing.T) {
 	t.Setenv("DSO_PLUGIN_SKIP_HASH_VERIFY", "1")
-	tg, err := prepareLaunch("/nonexistent", "x", "dso-provider-x", "/nonexistent/dso-provider-x")
-	if err != nil || tg.path != "/nonexistent/dso-provider-x" || len(tg.extraFiles) != 0 {
+	dir := trustedDir(t)
+	p := writePlugin(t, dir, "dso-provider-x", []byte("x"), 0o755)
+	tg, err := prepareLaunch(dir, "x", "dso-provider-x", p)
+	if err != nil || tg.path != p || len(tg.extraFiles) != 0 {
 		t.Fatalf("skip path wrong: %+v %v", tg, err)
 	}
 }
@@ -273,4 +275,21 @@ func TestPrepareLaunch_FailureMentionsFix(t *testing.T) {
 	p := writePlugin(t, dir, "dso-provider-x", []byte("b"), 0o755)
 	_, err := prepareLaunch(dir, "x", "dso-provider-x", p)
 	wantErr(t, err, "system setup")
+}
+
+// Skipping hash verification must not let another account's write reach exec.
+func TestPrepareLaunch_SkipVerifyStillRequiresTrustedLocation(t *testing.T) {
+	t.Setenv("DSO_PLUGIN_SKIP_HASH_VERIFY", "1")
+	dir := trustedDir(t)
+	p := writePlugin(t, dir, "dso-provider-x", []byte("x"), 0o777)
+	if _, err := prepareLaunch(dir, "x", "dso-provider-x", p); err == nil {
+		t.Fatal("ran a world-writable plugin")
+	}
+	p = writePlugin(t, dir, "dso-provider-y", []byte("x"), 0o755)
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareLaunch(dir, "y", "dso-provider-y", p); err == nil {
+		t.Fatal("ran a plugin from a world-writable directory")
+	}
 }

@@ -17,9 +17,9 @@
 //     planted in a writable directory is rejected;
 //   - the leaf file is opened with O_NOFOLLOW and judged on the open file
 //     descriptor (fstat), not on the path;
-//   - the checks are made before use; a directory owner (or root) can still
-//     race the check. That residual is inherent to path-based APIs, and SQLite
-//     itself opens its database by path.
+//   - Dir anchors and OpenPrivateFile resolve on descriptors; CheckDirChain
+//     alone is a check before use, and SQLite itself opens its database by path.
+//     Nothing here protects against root or the current user.
 //
 // Different directories are NOT different volumes and nothing here tests for
 // separate storage.
@@ -31,13 +31,16 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 )
 
 // Supported reports whether this platform can perform the checks. Where it is
 // false callers must fail closed.
 const Supported = true
+
+// NoFollow makes an open fail on a final symbolic link. It is zero where the
+// platform has no such flag.
+const NoFollow = syscall.O_NOFOLLOW
 
 // currentUID is overridden by tests to simulate directories owned by someone else.
 var currentUID = os.Geteuid
@@ -50,98 +53,30 @@ func trustedOwner(uid uint32) bool {
 
 // CheckDirChain verifies every directory from the root down to dir (inclusive).
 // dir is the immediate parent of the sensitive file and is held to the strict
-// rule; its ancestors may be sticky and world-writable.
+// rule; its ancestors may be sticky and world-writable. It is a check before
+// use: callers that go on to open or change files should hold the Dir instead.
 func CheckDirChain(dir string) error {
-	abs, err := filepath.Abs(dir)
+	d, err := OpenDir(dir)
 	if err != nil {
-		return fmt.Errorf("securefs: resolving %s: %w", dir, err)
+		return err
 	}
-	return walk(filepath.Clean(abs), 0)
+	return d.Close()
 }
 
-func walk(path string, depth int) error {
-	if depth > maxSymlinkDepth {
-		return fmt.Errorf("securefs: too many symbolic links resolving %s", path)
-	}
-	parts := strings.Split(strings.TrimPrefix(path, string(filepath.Separator)), string(filepath.Separator))
-	cur := string(filepath.Separator)
-	for i, part := range parts {
-		if part == "" {
-			continue
-		}
-		next := filepath.Join(cur, part)
-		fi, err := os.Lstat(next)
-		if err != nil {
-			return fmt.Errorf("securefs: %w", err)
-		}
-		last := i == len(parts)-1
-		if fi.Mode()&os.ModeSymlink != 0 {
-			// The directory holding the link has already been verified (we walk
-			// top-down). Follow the link and verify the resulting chain.
-			target, err := os.Readlink(next)
-			if err != nil {
-				return fmt.Errorf("securefs: %w", err)
-			}
-			if !filepath.IsAbs(target) {
-				target = filepath.Join(cur, target)
-			}
-			rest := filepath.Join(parts[i+1:]...)
-			return walk(filepath.Join(filepath.Clean(target), rest), depth+1)
-		}
-		if !fi.IsDir() {
-			return fmt.Errorf("securefs: %s is not a directory", next)
-		}
-		if err := checkDir(next, fi, last); err != nil {
-			return err
-		}
-		cur = next
-	}
-	return nil
-}
-
-func checkDir(path string, fi os.FileInfo, strict bool) error {
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return fmt.Errorf("securefs: cannot determine ownership of %s", path)
-	}
-	if !trustedOwner(st.Uid) {
-		return fmt.Errorf("securefs: directory %s is owned by uid %d, which is neither root nor the current user; "+
-			"another account could replace files in it", path, st.Uid)
-	}
-	mode := fi.Mode()
-	if mode.Perm()&0o022 != 0 {
-		sticky := mode&os.ModeSticky != 0
-		if strict || !sticky {
-			return fmt.Errorf("securefs: directory %s is writable by group or others (mode %04o); files in it could be replaced "+
-				"(fix: chmod go-w %s)", path, mode.Perm(), path)
-		}
-	}
-	return nil
-}
-
-// OpenPrivateFile checks the directory chain of path, then opens it read-only
-// without following a final symlink and verifies, on the open descriptor, that
+// OpenPrivateFile anchors the parent directory, then opens the file relative to
+// it without following a final symlink and verifies, on the open descriptor, that
 // it is a regular file owned by the current user with no group/other access.
 func OpenPrivateFile(path string) (*os.File, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
-	if err := CheckDirChain(filepath.Dir(abs)); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(abs, os.O_RDONLY|syscall.O_NOFOLLOW, 0) // #nosec G304 -- this is the hardened opener: directory chain checked above, O_NOFOLLOW, and ownership/mode verified on the descriptor below
+	d, err := OpenDir(filepath.Dir(abs))
 	if err != nil {
-		if errors.Is(err, syscall.ELOOP) {
-			return nil, fmt.Errorf("securefs: %s is a symbolic link; refusing to follow it", abs)
-		}
 		return nil, err
 	}
-	if err := CheckOpenFile(f, abs); err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	return f, nil
+	defer func() { _ = d.Close() }()
+	return d.OpenPrivate(filepath.Base(abs))
 }
 
 // OpenRegularNoFollow opens path read-only for a bounded, non-blocking read of
@@ -171,6 +106,23 @@ func OpenRegularNoFollow(path string) (*os.File, error) {
 		return nil, fmt.Errorf("securefs: %s is not a regular file", path)
 	}
 	return f, nil
+}
+
+// CheckOwnedNotShared requires an open file to belong to the current user and
+// not be writable by group or others.
+func CheckOwnedNotShared(f *os.File) error {
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || int(st.Uid) != currentUID() {
+		return fmt.Errorf("securefs: %s is not owned by the current user", f.Name())
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("securefs: %s is writable by group or others (mode %04o)", f.Name(), fi.Mode().Perm())
+	}
+	return nil
 }
 
 // CheckOpenFile applies the file rules to an already-open descriptor.

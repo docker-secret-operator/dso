@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/docker-secret-operator/dso/internal/securefs"
 )
 
 // acquireCentralLock opens (creating if needed) the sidecar lock file for
@@ -44,6 +46,11 @@ func acquireCentralLock(dbPath string, mode LockMode, timeout time.Duration) (*c
 		return nil, fmt.Errorf("sqlite: central lock file %s is not a regular file", path)
 	}
 
+	if err := securefs.CheckOwnedNotShared(f); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("sqlite: central lock file %s is not safe to use: %w", path, err)
+	}
+
 	op := unix.LOCK_SH
 	if mode == LockExclusive {
 		op = unix.LOCK_EX
@@ -73,6 +80,13 @@ func acquireCentralLock(dbPath string, mode LockMode, timeout time.Duration) (*c
 			return nil, fmt.Errorf("%w: waited %s for a %s lock on %s", ErrCentralLockBusy, timeout, mode, path)
 		}
 		time.Sleep(centralLockPollInterval)
+	}
+	// A lock on a file that no longer has the name excludes nobody.
+	held, herr := f.Stat()
+	named, nerr := os.Lstat(path)
+	if herr != nil || nerr != nil || !os.SameFile(held, named) {
+		_ = f.Close()
+		return nil, fmt.Errorf("sqlite: central lock file %s was replaced while it was being locked", path)
 	}
 
 	return &centralLock{release: func() error {

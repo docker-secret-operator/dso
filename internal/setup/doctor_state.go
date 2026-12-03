@@ -11,10 +11,10 @@ import (
 )
 
 // StateDirChecks covers DSO-DOCTOR-025: the persistent-state directory
-// (/var/lib/dso) must be root:dso 0750 in agent mode. The ledger key provider and
-// the plugin trust checks refuse a group- or world-writable ancestor, so an
-// installation upgraded from a build that created it 0770 has the applied-version
-// ledger disabled until this directory is corrected. The check is read-only; its
+// (/var/lib/dso) must be root:dso 0750 in agent mode. The durable audit state,
+// the ledger key provider and the plugin trust checks refuse a group- or
+// world-writable ancestor, so on an installation upgraded from a build that
+// created it 0770 the agent does not start until this directory is corrected. The check is read-only; its
 // repair (REPAIR-STATE-001) changes this one directory and nothing inside it.
 type StateDirChecks struct {
 	mode       SetupMode

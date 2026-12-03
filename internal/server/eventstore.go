@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/docker-secret-operator/dso/internal/securefs"
 )
 
 type Event map[string]interface{}
@@ -55,7 +57,7 @@ func newEventStoreAt(limit int, hub *Hub, dir, filename string) *EventStore {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return store
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600) // #nosec G304 -- path is the agent's own event-log location from its configuration, not request input
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY|securefs.NoFollow, 0600) // #nosec G304 -- path is the agent's own event-log location from its configuration, not request input
 	if err == nil {
 		store.logFile = f
 	}
@@ -77,7 +79,7 @@ func newEventStoreAt(limit int, hub *Hub, dir, filename string) *EventStore {
 // WebSocket as if they were new live events would flood every freshly
 // connected client with stale history on every restart.
 func (s *EventStore) replayHistory(path string) {
-	f, err := os.Open(path) // #nosec G304 -- same configured event-log path as above; read-only
+	f, err := os.OpenFile(path, os.O_RDONLY|securefs.NoFollow, 0) // #nosec G304 -- same configured event-log path as above; read-only
 	if err != nil {
 		return
 	}

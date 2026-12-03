@@ -144,18 +144,14 @@ func TestH2C_MissingInitializedLedgerIsNeverRecreated(t *testing.T) {
 func TestH2C_ReplacedLedgerIsNeverAdopted(t *testing.T) {
 	for name, replace := range map[string]func(t *testing.T, p string){
 		"other valid chain": func(t *testing.T, p string) {
-			must(t, os.Remove(p))
-			prepareState(p)
-			must(t, os.WriteFile(p, []byte(goldenLedger(2)), 0o600))
+			replaceWithNewFile(t, p, []byte(goldenLedger(2)))
 		},
 		"byte-identical copy (new inode)": func(t *testing.T, p string) {
 			b, _ := os.ReadFile(p)
-			must(t, os.Remove(p))
-			must(t, os.WriteFile(p, b, 0o600))
+			replaceWithNewFile(t, p, b)
 		},
 		"empty file": func(t *testing.T, p string) {
-			must(t, os.Remove(p))
-			must(t, os.WriteFile(p, nil, 0o600))
+			replaceWithNewFile(t, p, nil)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

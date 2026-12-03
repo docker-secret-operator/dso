@@ -156,6 +156,16 @@ func openStore(ctx context.Context, path string, opts Options) (*Store, error) {
 	if err := prepareFile(path); err != nil {
 		return nil, err
 	}
+	// SQLite opens the database and its companions by path. The boundary is the
+	// directory chain checked above; companions that already exist are checked,
+	// and the database must be the same file after SQLite has opened it.
+	if err := checkCompanions(path); err != nil {
+		return nil, err
+	}
+	before, err := os.Lstat(path)
+	if err != nil {
+		return nil, fmt.Errorf("opening database %s: %w", path, err)
+	}
 
 	absPath, err := filepath.Abs(path)
 	if err != nil {
@@ -193,7 +203,11 @@ func openStore(ctx context.Context, path string, opts Options) (*Store, error) {
 	}
 	db.SetMaxOpenConns(8)
 	s := &Store{db: db, now: opts.Now, path: absPath, lock: lock}
-	if err := db.PingContext(ctx); err != nil {
+	err = db.PingContext(ctx)
+	if err == nil {
+		err = sameDatabase(path, before)
+	}
+	if err != nil {
 		_ = db.Close()
 		_ = lock.Close()
 		return nil, fmt.Errorf("opening database %s: %w", path, err)
@@ -282,6 +296,36 @@ func prepareFile(path string) error {
 		return fmt.Errorf("database file is not safe to use: %w", err)
 	}
 	return existing.Close()
+}
+
+// checkCompanions refuses a pre-existing -wal, -shm or -journal that is a link
+// or special file, or that another account owns or can write.
+func checkCompanions(path string) error {
+	for _, sfx := range []string{"-wal", "-shm", "-journal"} {
+		f, err := securefs.OpenRegularNoFollow(path + sfx)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err == nil {
+			err = securefs.CheckOwnedNotShared(f)
+			_ = f.Close()
+		}
+		if err != nil {
+			return fmt.Errorf("database companion %s%s is not safe to use: %w", path, sfx, err)
+		}
+	}
+	return nil
+}
+
+func sameDatabase(path string, before os.FileInfo) error {
+	now, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("database changed while it was being opened: %w", err)
+	}
+	if !os.SameFile(before, now) {
+		return errors.New("database was replaced while it was being opened")
+	}
+	return nil
 }
 
 // Close checkpoints the WAL (best effort) and closes the handle. The
@@ -420,18 +464,13 @@ func (s *Store) backupBeforeMigration(ctx context.Context, path string, from int
 	if err := verifyBackup(ctx, dst, from); err != nil {
 		return fail(fmt.Errorf("backup failed verification: %w", err))
 	}
-	if bf, err := os.OpenFile(dst, os.O_RDWR, 0); err == nil { // #nosec G304 -- dst is the backup file this function just created from the configured database path
-		err = bf.Sync()
-		if cerr := bf.Close(); err == nil {
-			err = cerr
-		}
-		if err != nil {
-			return fail(err)
-		}
+	// No migration without a durable pre-migration copy: a failed sync keeps the
+	// verified file (it may well be usable) but stops here.
+	if err := syncBackupFile(dst); err != nil {
+		return fail(fmt.Errorf("syncing backup: %w", err))
 	}
-	if d, err := os.Open(filepath.Dir(dst)); err == nil { // #nosec G304 -- directory of the backup file created above
-		_ = d.Sync()
-		_ = d.Close()
+	if err := syncBackupDir(filepath.Dir(dst)); err != nil {
+		return "", fmt.Errorf("pre-migration backup %s was written but its durability is unconfirmed: %w", dst, err)
 	}
 	return dst, os.Chmod(dst, 0o600)
 }

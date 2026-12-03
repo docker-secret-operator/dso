@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"testing"
 )
 
 // H2-C-R2 contract: a writer start never creates or adopts state. Older tests that need a working writer on a
@@ -57,4 +58,14 @@ func ackAs(p, id string, o ackOptions) error { return acknowledgeIncident(p, id,
 func fmtReport(r ScanReport) string {
 	b, _ := json.Marshal(r)
 	return string(b)
+}
+
+// replaceWithNewFile puts a different file at p. The new file is created while
+// the old one still exists, so it cannot be given the old inode number; removing
+// first would allow that on ext4, which reuses freed inodes immediately.
+func replaceWithNewFile(t *testing.T, p string, b []byte) {
+	t.Helper()
+	tmp := p + ".replacement"
+	must(t, os.WriteFile(tmp, b, 0o600))
+	must(t, os.Rename(tmp, p))
 }

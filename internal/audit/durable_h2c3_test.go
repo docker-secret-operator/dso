@@ -117,8 +117,7 @@ func TestH2C_UnrecoverableAndDamagedStatesAreNotAcknowledgeable(t *testing.T) {
 		},
 		"missing ledger": func(t *testing.T, dir, p string) { must(t, os.Remove(p)) },
 		"replaced ledger": func(t *testing.T, dir, p string) {
-			must(t, os.Remove(p))
-			must(t, os.WriteFile(p, []byte(goldenLedger(2)), 0o600))
+			replaceWithNewFile(t, p, []byte(goldenLedger(2)))
 		},
 		"corrupt marker": func(t *testing.T, dir, p string) {
 			must(t, os.WriteFile(filepath.Join(dir, stateFileName), []byte("{}"), 0o600))

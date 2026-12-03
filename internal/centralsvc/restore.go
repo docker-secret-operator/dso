@@ -926,7 +926,7 @@ func replaceDatabaseFileOpts(dbPath, candidatePath string, allowNonEmptyJournal 
 	}
 	tmp := fmt.Sprintf("%s.restoring-%s", dbPath, hex.EncodeToString(rnd[:]))
 
-	src, err := os.Open(candidatePath) // #nosec G304 -- candidatePath was already validated read-only by sqlite.ValidateCandidate/securefs.OpenPrivateFile; opened here read-only and never written to
+	src, err := securefs.OpenPrivateFile(candidatePath) // the same checks as validation: no link, owned, private
 	if err != nil {
 		return fmt.Errorf("opening restore candidate: %w", err)
 	}
@@ -950,20 +950,28 @@ func replaceDatabaseFileOpts(dbPath, candidatePath string, allowNonEmptyJournal 
 		_ = os.Remove(tmp)
 		return fmt.Errorf("closing restored database: %w", err)
 	}
-	if err := os.Rename(tmp, dbPath); err != nil {
+	if err := restoreRename(tmp, dbPath); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("activating restored database: %w", err)
 	}
-	d, err := os.Open(dir) // #nosec G304 -- directory of the database file being replaced, already checked safe above
-	if err != nil {
-		return &unconfirmedDurabilityError{fmt.Errorf("opening %s to sync the rename: %w", dir, err)}
-	}
-	defer func() { _ = d.Close() }()
-	if err := d.Sync(); err != nil {
+	if err := restoreSyncDir(dir); err != nil {
 		return &unconfirmedDurabilityError{fmt.Errorf("syncing directory %s after rename: %w", dir, err)}
 	}
 	return nil
 }
+
+// restoreRename and restoreSyncDir are variables so tests can inject failures.
+var (
+	restoreRename  = os.Rename
+	restoreSyncDir = func(dir string) error {
+		d, err := os.Open(dir) // #nosec G304 -- directory of the database file being replaced, already checked safe
+		if err != nil {
+			return err
+		}
+		defer func() { _ = d.Close() }()
+		return d.Sync()
+	}
+)
 
 // unconfirmedDurabilityError is returned by replaceDatabaseFile only AFTER the
 // rename has activated the new database: the replacement is in place and

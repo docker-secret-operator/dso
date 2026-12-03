@@ -18,6 +18,7 @@ import (
 	"github.com/docker-secret-operator/dso/internal/audit"
 	"github.com/docker-secret-operator/dso/internal/auditgate"
 	"github.com/docker-secret-operator/dso/internal/providers"
+	"github.com/docker-secret-operator/dso/internal/securefs"
 	"github.com/docker-secret-operator/dso/pkg/api"
 	"github.com/docker-secret-operator/dso/pkg/config"
 	"github.com/docker-secret-operator/dso/pkg/observability"
@@ -36,6 +37,12 @@ func prepareSocketPath(socketPath string, perm os.FileMode) error {
 	}
 	if err := os.MkdirAll(filepath.Dir(socketPath), perm); err != nil {
 		return fmt.Errorf("failed to create socket directory: %w", err)
+	}
+	// Another account must not be able to swap the socket or its directory.
+	if securefs.Supported {
+		if err := securefs.CheckDirChain(filepath.Dir(socketPath)); err != nil {
+			return fmt.Errorf("socket directory is not safe: %w", err)
+		}
 	}
 	return nil
 }
@@ -961,7 +968,7 @@ func StartSocketServer(ctx context.Context, socketPath string, cache *SecretCach
 	// GetSecret can carry that connection's authenticated peer identity.
 
 	// Pre-bind check: is there another agent already running?
-	if _, err := os.Stat(socketPath); err == nil {
+	if _, err := os.Lstat(socketPath); err == nil {
 		conn, err := net.DialTimeout("unix", socketPath, 500*time.Millisecond)
 		if err == nil {
 			_ = conn.Close()
@@ -969,8 +976,8 @@ func StartSocketServer(ctx context.Context, socketPath string, cache *SecretCach
 		}
 		// Stale socket, remove it
 		logger.Warn("Removing stale Unix socket", zap.String("path", socketPath))
-		if err := os.Remove(socketPath); err != nil {
-			logger.Warn("Failed to remove stale socket", zap.String("path", socketPath), zap.Error(err))
+		if err := RemoveOwnedSocket(socketPath); err != nil {
+			return nil, nil, fmt.Errorf("cannot replace %s: %w", socketPath, err)
 		}
 	}
 

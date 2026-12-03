@@ -69,6 +69,11 @@ func manifestHashFor(r io.Reader, manifestPath, pluginName string) (string, erro
 func prepareLaunch(pluginDir, providerName, pluginName, pluginPath string) (*launchTarget, error) {
 	if skipHashVerification() {
 		fmt.Printf("[DSO] WARNING: hash verification for plugin %s SKIPPED via DSO_PLUGIN_SKIP_HASH_VERIFY (path: %s)\n", pluginName, pluginPath)
+		// Skipping the hash does not skip the trust boundary: another account
+		// must not be able to supply or replace what runs.
+		if err := checkLaunchTrust(pluginPath); err != nil {
+			return nil, fmt.Errorf("plugin %s is not safe to run: %w", pluginName, err)
+		}
 		return &launchTarget{path: pluginPath, cleanup: func() {}}, nil
 	}
 	manifestPath := os.Getenv("DSO_PLUGIN_HASH_MANIFEST")
@@ -86,4 +91,19 @@ func prepareLaunch(pluginDir, providerName, pluginName, pluginPath string) (*lau
 		)
 	}
 	return t, nil
+}
+
+// checkLaunchTrust applies the directory and file trust rules to a plugin that
+// will be executed by path.
+func checkLaunchTrust(pluginPath string) error {
+	if err := checkDirChainTrust(filepath.Dir(pluginPath)); err != nil {
+		return err
+	}
+	f, err := openNoFollow(pluginPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	_, err = checkFileTrust(f, "plugin binary "+pluginPath, false)
+	return err
 }

@@ -30,6 +30,7 @@ import (
 
 	"github.com/docker-secret-operator/dso/internal/agent"
 	"github.com/docker-secret-operator/dso/internal/rotation"
+	"github.com/docker-secret-operator/dso/internal/securefs"
 )
 
 // DefaultStateDir is the agent's production state directory
@@ -206,7 +207,7 @@ func readRegular(path string) ([]byte, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY, 0) // #nosec G304 -- fixed file name in an operator-chosen state dir
+	f, err := os.OpenFile(path, os.O_RDONLY|securefs.NoFollow, 0) // #nosec G304 -- fixed file name in an operator-chosen state dir; a link swapped in after the check is refused
 	if err != nil {
 		return nil, err
 	}

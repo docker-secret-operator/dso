@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/docker-secret-operator/dso/internal/securefs/securefstest"
 )
 
 // The tests re-execute this test binary as a tiny helper child. Modes:
@@ -21,6 +23,7 @@ import (
 //	                PID to the file named by HELPER_PIDFILE, then sleep
 //	ignoreterm      ignore SIGTERM and sleep (forces SIGKILL escalation)
 func TestMain(m *testing.M) {
+	securefstest.FixtureUmask()
 	if mode := os.Getenv("HARNESS_HELPER"); mode != "" {
 		helperMain(mode)
 		return

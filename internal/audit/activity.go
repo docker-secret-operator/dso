@@ -9,6 +9,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/docker-secret-operator/dso/internal/securefs"
 )
 
 // Bounded, read-only access to selected events of the durable audit ledger.
@@ -117,7 +119,7 @@ func NewActivityReader(path string, names []string, maxIndex int) *ActivityReade
 		path:     path,
 		match:    m,
 		maxIndex: maxIndex,
-		open:     func(p string) (activityFile, error) { return os.Open(p) }, // #nosec G304 -- operator-configured state path
+		open:     func(p string) (activityFile, error) { return os.OpenFile(p, os.O_RDONLY|securefs.NoFollow, 0) }, // #nosec G304 -- operator-configured state path; never follows a link
 		now:      time.Now,
 	}
 }

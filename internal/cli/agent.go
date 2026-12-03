@@ -7,7 +7,6 @@ import (
 	"github.com/docker-secret-operator/dso/internal/audit"
 	"github.com/docker-secret-operator/dso/internal/auditgate"
 	"io"
-	"os"
 	"os/signal"
 	"sync/atomic"
 	"syscall"
@@ -120,6 +119,9 @@ func NewAgentCmd() *cobra.Command {
 			}()
 
 			cfgPath := ResolveConfig()
+			if err := config.CheckDaemonTrust(cfgPath); err != nil {
+				return fail("agent refused the configuration file "+cfgPath, err)
+			}
 			cfg, err := config.LoadConfigWithOwnerID(cfgPath)
 			if err != nil {
 				return fail("agent failed to load configuration "+cfgPath+" (check that the path exists and is allowed)", err)
@@ -373,7 +375,7 @@ func NewAgentCmd() *cobra.Command {
 
 			// Step 4: Cleanup sockets
 			logger.Info("Cleaning up sockets...")
-			if err := os.Remove(socketPath); err != nil {
+			if err := agent.RemoveOwnedSocket(socketPath); err != nil {
 				logger.Warn("Failed to remove IPC socket on shutdown",
 					zap.String("path", socketPath),
 					zap.Error(err))

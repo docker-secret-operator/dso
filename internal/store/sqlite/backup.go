@@ -117,14 +117,8 @@ func (s *Store) Backup(ctx context.Context, destPath string) (string, error) {
 	if err := verifyBackup(ctx, abs, wantVersion); err != nil {
 		return fail(&taggedError{ErrBackupVerificationFailed, fmt.Errorf("backup failed verification: %w", err)})
 	}
-	if bf, err := os.OpenFile(abs, os.O_RDWR, 0); err == nil { // #nosec G304 -- abs is the backup file this function just created, at a destination already validated by securefs above
-		err = bf.Sync()
-		if cerr := bf.Close(); err == nil {
-			err = cerr
-		}
-		if err != nil {
-			return fail(err)
-		}
+	if err := syncBackupFile(abs); err != nil {
+		return fail(fmt.Errorf("syncing backup %s: %w", abs, err))
 	}
 	// Sync the destination directory too, so the backup file's directory
 	// entry itself survives a crash, not just its content. Unlike the
@@ -145,6 +139,21 @@ func (s *Store) Backup(ctx context.Context, destPath string) (string, error) {
 		return abs, &BackupDirectorySyncError{dirSyncErr}
 	}
 	return abs, nil
+}
+
+// syncBackupFile flushes a finished backup. Not being able to reopen it is a
+// failure: skipping the sync would report a durability that was never obtained.
+// A variable so tests can inject the failure.
+var syncBackupFile = func(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR|securefs.NoFollow, 0) // #nosec G304 -- the backup file this package just created
+	if err != nil {
+		return err
+	}
+	err = f.Sync()
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // syncBackupDir fsyncs dir so a backup file's directory entry is durable

@@ -20,6 +20,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/docker-secret-operator/dso/internal/securefs"
 )
 
 // DurableSink is a local, append-only, hash-chained JSON-lines audit file.
@@ -1229,7 +1231,7 @@ func (d *DurableSink) Path() string { return d.path }
 // ReadVerified returns every record of the file at path after verifying the
 // whole chain. It never modifies the file.
 func ReadVerified(path string) ([]Record, error) {
-	f, err := os.Open(path) // #nosec G304 -- operator-configured state path
+	f, err := os.OpenFile(path, os.O_RDONLY|securefs.NoFollow, 0) // #nosec G304 -- operator-configured state path; never follows a link
 	if err != nil {
 		return nil, err
 	}
@@ -1244,7 +1246,7 @@ func ReadVerified(path string) ([]Record, error) {
 // own error (e.g. a write failure) stops verification immediately and is returned as-is; a chain or I/O
 // failure is returned exactly as ReadVerified would report it.
 func StreamVerified(path string, emit func(Record) error) error {
-	f, err := os.Open(path) // #nosec G304 -- operator-configured state path
+	f, err := os.OpenFile(path, os.O_RDONLY|securefs.NoFollow, 0) // #nosec G304 -- operator-configured state path; never follows a link
 	if err != nil {
 		return err
 	}

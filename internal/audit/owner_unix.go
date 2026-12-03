@@ -10,6 +10,8 @@ import (
 	"syscall"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/docker-secret-operator/dso/internal/securefs"
 )
 
 // lockFileName is the advisory lock that makes one process the only writer of the ledger.
@@ -140,6 +142,12 @@ func openDirHandle(dir string) (*dirHandle, error) {
 		return nil, err
 	}
 	h.id = id
+	// The parents must not let another account swap the state directory either.
+	if err := securefs.CheckDirChain(dir); err != nil {
+		h.close()
+		return nil, fmt.Errorf("%w: %v. Another account could replace the audit state. "+
+			"For an installation upgraded from a build that created /var/lib/dso 0770: sudo docker dso repair permissions", ErrAuditUnsafePath, err)
+	}
 	if err := h.pathStillNamesDir(); err != nil {
 		h.close()
 		return nil, err

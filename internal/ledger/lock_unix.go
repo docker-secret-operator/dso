@@ -36,6 +36,10 @@ func lockDir(dir string) (func() error, error) {
 		}
 		return nil, fmt.Errorf("ledger: locking %s: %w", path, err)
 	}
+	if named, err := os.Lstat(path); err != nil || !os.SameFile(fi, named) {
+		_ = f.Close()
+		return nil, fmt.Errorf("ledger: lock file %s was replaced while it was being locked", path)
+	}
 	return func() error {
 		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN) // #nosec G115 -- see above
 		return f.Close()

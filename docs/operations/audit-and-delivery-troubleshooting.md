@@ -190,6 +190,38 @@ Accepted limits (container-scoped rotation, OD-D43): Compose-file edits are neve
 
 Verification stops with "exceeds the supported resource limit" beyond 131072 writer lifecycles (one per agent or local-command start); this is not tampering, but the agent will not start. Watch the lifecycle epoch in `dso audit status` and contact the maintainers well before the limit. Do not delete or reset ledger history to get past it; archival is not available in this release. Export refuses output above 1 GiB and writes nothing.
 
+### 3.13 File ownership, permissions and their limits
+
+DSO refuses unsafe files instead of repairing them. Check ownership and modes when you see these refusals:
+
+| Object | Refused when | Fix |
+|---|---|---|
+| Vault master key, `vault.enc` | a symbolic link, not owned by the current user, or accessible to group or others | confirm nobody else read it, then `chmod 600` |
+| Vault, audit and socket directories (and their parents) | owned by another non-root account, or writable by group or others | `chmod go-w`, or move the files |
+| Database companions (`-wal`, `-shm`, `-journal`) and central lock | a link or special file, another owner, or writable by group or others | investigate before removing anything |
+| Agent socket path | something other than a socket owned by root or the agent | remove it yourself after checking it |
+| Provider plugin run with `DSO_PLUGIN_SKIP_HASH_VERIFY` | not owned by root or the daemon user, or the file or its directories writable by others | fix ownership and `chmod go-w`; do not skip verification |
+| Agent configuration | owner is neither root nor the agent's user, or writable by everyone | `chown`, `chmod o-w` |
+
+These checks do not protect against root or the account running DSO. Group-writable configuration is only warned about.
+
+**Upgrading.** Check these before upgrading; each is now refused where it was accepted or silently repaired before.
+
+- `/var/lib/dso` still `0770` from an older build: the agent and local secret commands refuse to run. Fix with
+  `sudo docker dso repair permissions`.
+- Vault: a `master.key` that is `0644` or a symbolic link, a symbolic-link `vault.enc`, a group-writable home or `~/.dso`,
+  or running as root with another user's `HOME`.
+- Agent socket in a shared directory (for example `/tmp/x.sock`) or in a group-writable directory.
+- Agent configuration owned by an ordinary user while the agent runs as root, including bind mounts owned by a host user.
+- Systems with `umask 0002`: directories you created by hand are group-writable. Run `chmod g-w` on the DSO directory and
+  any parent you own. DSO creates its own directories without group write and never changes existing ones.
+
+**Known limitation: ledger identity between restarts.** The audit ledger is bound by device and inode number plus the
+recorded checkpoint. While the agent runs, a replaced ledger is detected. After it stops, a filesystem may give a new file
+the freed inode (ext4 does), and a replacement that agrees with the checkpoint is then accepted; records written after the
+checkpoint could be lost unnoticed. This needs write access to the ledger directory. It is not cryptographic authenticity
+or rollback detection, which remain open (G025).
+
 ## 4. Verification status (owner decision OD-D48)
 
 Five statuses are kept separate and none implies another: (1) Milestone 1 implementation completion; (2) local synthetic verification, run in the isolated runner; (3) hosted CI verification, **pending** until a separately authorized commit and push; (4) independent review, **not yet performed**; (5) production qualification, **not performed**; production deployment remains NO-GO.

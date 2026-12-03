@@ -139,9 +139,8 @@ func installExclusive(path string, content []byte) error {
 		}
 		return fmt.Errorf("installing key file: %w", err)
 	}
-	if d, err := os.Open(dir); err == nil { // #nosec G304 -- dir was validated by securefs.EnsureDir above
-		_ = d.Sync()
-		_ = d.Close()
+	if err := syncKeyDir(dir); err != nil {
+		return fmt.Errorf("key file %s installed but durability is unconfirmed: %w", path, err)
 	}
 	return nil
 }
@@ -282,4 +281,14 @@ func NewPassphraseKeyProvider(path string, passphrase []byte) (KeyProvider, erro
 		return nil, ErrWrongPassphrase
 	}
 	return &localProvider{kek: kek, id: pf.KeyID}, nil
+}
+
+// syncKeyDir is a variable so tests can fail the directory sync.
+var syncKeyDir = func(dir string) error {
+	d, err := os.Open(dir) // #nosec G304 -- dir was validated by securefs.EnsureDir
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	return d.Sync()
 }

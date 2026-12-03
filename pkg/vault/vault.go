@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/docker-secret-operator/dso/internal/securefs"
 )
 
 type Secret struct {
@@ -61,16 +63,12 @@ func getMasterKey() (string, error) {
 	}
 	keyPath := filepath.Join(dir, "master.key")
 
-	data, err := os.ReadFile(keyPath) // #nosec G304 -- keyPath is always under the current user's DSO vault directory.
+	data, err := readKeyFile(keyPath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return "", fmt.Errorf("master key not found at %s and DSO_MASTER_KEY not set", keyPath)
 		}
 		return "", fmt.Errorf("failed to read master key: %w", err)
-	}
-	// Enforce restrictive permissions — fix silently if a previous version wrote it wrong.
-	if err := os.Chmod(keyPath, 0600); err != nil {
-		return "", fmt.Errorf("failed to secure master key file permissions: %w", err)
 	}
 	key := strings.TrimSpace(string(data))
 	if key == "" {
@@ -84,6 +82,39 @@ func getMasterKey() (string, error) {
 			"back up both files before changing anything", keyPath, filepath.Join(filepath.Dir(keyPath), "vault.enc"))
 	}
 	return key, nil
+}
+
+// readKeyFile reads the master key only if the file and the directories leading
+// to it are safe. Unsafe ownership or permissions are refused, never repaired:
+// a key that was readable by others may already have been copied.
+func readKeyFile(path string) ([]byte, error) {
+	if !securefs.Supported {
+		return os.ReadFile(path) // #nosec G304 -- path under the current user's DSO vault directory
+	}
+	return securefs.ReadPrivateFile(path, 4096)
+}
+
+const maxVaultBytes = 64 << 20
+
+// readPrivate is readKeyFile with an explicit size bound.
+func readPrivate(path string, limit int64) ([]byte, error) {
+	if !securefs.Supported {
+		return os.ReadFile(path) // #nosec G304 -- path under the current user's DSO vault directory
+	}
+	return securefs.ReadPrivateFile(path, limit)
+}
+
+// checkVaultDir requires that no other account can replace or plant files where
+// the vault, its lock and its temporary files live. The path-based writes below
+// rely on this. A missing directory is left for the caller's own error.
+func checkVaultDir(dir string) error {
+	if !securefs.Supported {
+		return nil
+	}
+	if err := securefs.CheckDirChain(dir); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("vault directory is not safe: %w", err)
+	}
+	return nil
 }
 
 func generateMasterKey() (string, error) {
@@ -139,6 +170,9 @@ func InitDefault() error {
 		return fmt.Errorf("failed to create vault dir: %w", err)
 	}
 
+	if err := checkVaultDir(dir); err != nil {
+		return err
+	}
 	vaultPath := filepath.Join(dir, "vault.enc")
 	release, err := acquireFileLock(vaultPath+".lock", lockTimeout)
 	if err != nil {
@@ -230,6 +264,9 @@ func LoadDefault() (*Vault, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkVaultDir(dir); err != nil {
+		return nil, err
+	}
 	vaultPath := filepath.Join(dir, "vault.enc")
 
 	masterKey, err := getMasterKey()
@@ -251,7 +288,7 @@ func LoadDefault() (*Vault, error) {
 
 // readStore reads, decrypts and integrity-checks the vault file at path.
 func readStore(vaultPath, masterKey string) (*VaultStore, error) {
-	data, err := os.ReadFile(vaultPath) // #nosec G304 -- vaultPath is always under the current user's DSO vault directory.
+	data, err := readPrivate(vaultPath, maxVaultBytes)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read vault: %w", err)
 	}
@@ -298,6 +335,9 @@ func (v *Vault) Save() error {
 	if v.vaultPath == "" {
 		return errors.New("vault has no backing path")
 	}
+	if err := checkVaultDir(filepath.Dir(v.vaultPath)); err != nil {
+		return err
+	}
 	release, err := acquireFileLock(v.vaultPath+".lock", lockTimeout)
 	if err != nil {
 		return fmt.Errorf("failed to lock vault: %w", err)
@@ -320,6 +360,9 @@ func (v *Vault) mutate(fn func(*VaultStore) error) error {
 	defer v.mu.Unlock()
 	if v.vaultPath == "" {
 		return errors.New("vault has no backing path")
+	}
+	if err := checkVaultDir(filepath.Dir(v.vaultPath)); err != nil {
+		return err
 	}
 
 	release, err := acquireFileLock(v.vaultPath+".lock", lockTimeout)

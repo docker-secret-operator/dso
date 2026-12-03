@@ -1211,7 +1211,12 @@ func (st *StateTracker) persistMap(states map[string]*RotationState) error {
 	// loss on filesystems that honour them. It does not make the Docker action
 	// and its acknowledgement one atomic transaction.
 	tmpFile := stateFile + ".tmp"
-	f, err := os.OpenFile(tmpFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600) // #nosec G304 -- fixed name under the agent state dir
+	// A leftover from an interrupted write is removed and the file recreated
+	// exclusively, so nothing planted at the fixed name is written through.
+	if err := removeLeftover(tmpFile); err != nil {
+		return fmt.Errorf("failed to clear temporary state file: %w", err)
+	}
+	f, err := os.OpenFile(tmpFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600) // #nosec G304 -- fixed name under the agent state dir
 	if err != nil {
 		return fmt.Errorf("failed to write state file: %w", err)
 	}
@@ -1219,7 +1224,7 @@ func (st *StateTracker) persistMap(states map[string]*RotationState) error {
 		_ = f.Close()
 		return fmt.Errorf("failed to write state file: %w", err)
 	}
-	if err := f.Sync(); err != nil {
+	if err := syncStateFileFn(f); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("failed to sync state file: %w", err)
 	}
@@ -1239,6 +1244,22 @@ func (st *StateTracker) persistMap(states map[string]*RotationState) error {
 	_ = faultinject.Hit("state:after_persist_rename")
 	st.syncStateDir("rotation journal")
 	return nil
+}
+
+// syncStateFileFn is a variable so tests can fail the journal file sync.
+var syncStateFileFn = (*os.File).Sync
+
+// removeLeftover unlinks a temporary file or link left at path. A directory is
+// not removed; the exclusive create that follows then fails.
+func removeLeftover(path string) error {
+	fi, err := os.Lstat(path)
+	if os.IsNotExist(err) || (err == nil && fi.IsDir()) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return os.Remove(path)
 }
 
 // syncDirFn fsyncs a directory. It is a package-level variable only so the tests can
@@ -1810,7 +1831,12 @@ func (st *StateTracker) backupLegacyJournal(data []byte) error {
 		dest = fmt.Sprintf("%s-%d", base, i)
 	}
 	tmp := dest + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600) // #nosec G304 -- fixed name under the agent state dir
+	// A leftover from an interrupted write is removed and the file recreated
+	// exclusively, so nothing planted at the fixed name is written through.
+	if err := removeLeftover(tmp); err != nil {
+		return fmt.Errorf("failed to clear temporary state file: %w", err)
+	}
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600) // #nosec G304 -- fixed name under the agent state dir
 	if err != nil {
 		return err
 	}
