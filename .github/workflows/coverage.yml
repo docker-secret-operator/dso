@@ -27,13 +27,20 @@ jobs:
           cache: true
 
       - name: Allow unprivileged user namespaces on this ephemeral runner
-        # test/harness (not run with -short) initializes its disposable audit ledger as namespace-local root.
+        # test/harness (not run with -short) runs below in the isolated runner, which needs user namespaces.
         # If this cannot be set, those tests fail explicitly.
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Run tests with coverage
         run: |
-          go test -tags dsotest -race -covermode=atomic -coverprofile=coverage.out ./...
+          # Assigned first so that a failing "go list" stops the step instead of narrowing the packages.
+          all=$(go list ./...)
+          # shellcheck disable=SC2046
+          go test -tags dsotest -race -covermode=atomic -coverprofile=coverage.out $(printf '%s\n' "$all" | grep -v '/test/harness$')
+          # The harness needs a root directory the audit path checks can trust. In a bare user namespace the
+          # host's "/" appears owned by nobody and is refused; the isolated runner provides a private one.
+          ISO_ROOT=1 scripts/isotest.sh go test -tags dsotest -race -covermode=atomic -coverprofile=coverage-harness.out ./test/harness
+          tail -n +2 coverage-harness.out >> coverage.out
           echo "✅ Tests with coverage completed"
 
       - name: Generate coverage report

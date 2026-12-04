@@ -213,6 +213,8 @@ These checks do not protect against root or the account running DSO. Group-writa
   or running as root with another user's `HOME`.
 - Agent socket in a shared directory (for example `/tmp/x.sock`) or in a group-writable directory.
 - Agent configuration owned by an ordinary user while the agent runs as root, including bind mounts owned by a host user.
+- User namespaces in which the host's root is not mapped (for example `unshare --map-root-user`, or bind mounts into
+  rootless containers): a parent directory shown as owned by `nobody` cannot be verified and is refused.
 - Systems with `umask 0002`: directories you created by hand are group-writable. Run `chmod g-w` on the DSO directory and
   any parent you own. DSO creates its own directories without group write and never changes existing ones.
 
