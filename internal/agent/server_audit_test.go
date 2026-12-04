@@ -46,6 +46,15 @@ func newTestAgentServer(t *testing.T) *AgentServer {
 	}
 }
 
+// authorizeVaultDBPassword makes "vault:db_password" an authorized
+// provider/secret pair in cfg. Since PE-11 the cache fast path is gated by
+// the same dso.yaml authorization as the slow path, so a cache-hit test must
+// configure the pair it reads (no provider is loaded on a cache hit).
+func authorizeVaultDBPassword(cfg *config.Config) {
+	cfg.Providers["vault"] = config.ProviderConfig{Type: "vault"}
+	cfg.Secrets = append(cfg.Secrets, config.SecretMapping{Name: "db_password", Provider: "vault"})
+}
+
 // TestGetSecret_AuditLogsOnCacheHit is a regression test for wiring
 // internal/audit into AgentServer.GetSecret. Before this change, audit.Log
 // was fully built, SEC-1-hardened, and unit-tested, but had zero production
@@ -55,11 +64,12 @@ func newTestAgentServer(t *testing.T) *AgentServer {
 func TestGetSecret_AuditLogsOnCacheHit(t *testing.T) {
 	buf := captureAuditLog(t)
 	s := newTestAgentServer(t)
+	authorizeVaultDBPassword(s.Config)
 	s.Cache.Set("vault:db_password", map[string]string{"value": "hunter2"})
 
 	req := &api.AgentRequest{Provider: "vault", Secret: "db_password"}
 	resp := &api.AgentResponse{}
-	if err := s.GetSecret(req, resp); err != nil {
+	if err := s.getSecret(req, resp, "agent"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -97,7 +107,7 @@ func TestGetSecret_AuditLogsOnProviderFailure(t *testing.T) {
 
 	req := &api.AgentRequest{Provider: "nonexistent-provider-type", Secret: "whatever"}
 	resp := &api.AgentResponse{}
-	if err := s.GetSecret(req, resp); err == nil {
+	if err := s.getSecret(req, resp, "agent"); err == nil {
 		t.Fatal("expected an error for an unknown provider type")
 	}
 
@@ -107,29 +117,6 @@ func TestGetSecret_AuditLogsOnProviderFailure(t *testing.T) {
 	}
 	if !strings.Contains(out, `"status":"failed"`) {
 		t.Errorf("expected audit log to record failed status, got: %s", out)
-	}
-}
-
-// TestGetSecret_HTTPDriverPathAttributesDistinctUser confirms the exported
-// AgentServer.GetSecret (reachable directly from StartDriverServer's HTTP
-// path, which has no SO_PEERCRED/peer-identity concept of its own) attributes
-// audit entries to "docker-secret-driver" -- a real, identifiable caller,
-// distinct from the Unix-socket RPC path's resolved peer identity -- rather
-// than the old undifferentiated "agent" placeholder both paths used to share.
-func TestGetSecret_HTTPDriverPathAttributesDistinctUser(t *testing.T) {
-	buf := captureAuditLog(t)
-	s := newTestAgentServer(t)
-	s.Cache.Set("vault:db_password", map[string]string{"value": "hunter2"})
-
-	req := &api.AgentRequest{Provider: "vault", Secret: "db_password"}
-	resp := &api.AgentResponse{}
-	if err := s.GetSecret(req, resp); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	out := buf.String()
-	if !strings.Contains(out, `"user":"docker-secret-driver"`) {
-		t.Errorf(`expected audit log to record user "docker-secret-driver", got: %s`, out)
 	}
 }
 
@@ -150,11 +137,12 @@ func TestStartSocketServer_AuditLogsRealPeerIdentity(t *testing.T) {
 	cache.Set("vault:db_password", map[string]string{"value": "hunter2"})
 	store := providers.NewSecretStoreManager(zap.NewNop())
 	cfg := &config.Config{Providers: map[string]config.ProviderConfig{}}
+	authorizeVaultDBPassword(cfg)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	_, shutdown, err := StartSocketServer(ctx, socketPath, cache, store, zap.NewNop(), cfg)
+	_, shutdown, err := StartSocketServer(ctx, socketPath, cache, store, zap.NewNop(), cfg, readyMode)
 	if err != nil {
 		t.Fatalf("StartSocketServer failed: %v", err)
 	}

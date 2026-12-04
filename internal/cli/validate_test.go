@@ -6,7 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/docker-secret-operator/dso/pkg/vault"
 )
 
 // ── command shape ─────────────────────────────────────────────────────────
@@ -254,7 +257,8 @@ func TestRunValidate_JSON_ValidEvenWithDualConfiguration(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "dso.yaml"), []byte("providers: {}\nsecrets: []\n"), 0600); err != nil {
 		t.Fatalf("write dso.yaml fixture: %v", err)
 	}
-	newTestVault(t) // initializes ~/.dso/vault.enc under the already-isolated HOME
+	newTestVault(t)               // initializes ~/.dso/vault.enc under the already-isolated HOME
+	mixedModeWarned = sync.Once{} // the notice is once-per-process; re-arm it for this test
 
 	stdout, stderr := captureStdoutAndStderr(t, func() {
 		_ = runValidate(context.Background(), true, "")
@@ -275,12 +279,18 @@ func TestRunValidate_JSON_ValidEvenWithDualConfiguration(t *testing.T) {
 
 func TestMigrateValidateIntegration_ValidMigration_Passes(t *testing.T) {
 	dir := setupIsolatedProject(t, "multiple-services")
+	requireAuthorizingLedger(t, testDurableAuditPath())
 
 	captureStdout(t, func() {
 		if err := runMigrate(migrateOptions{confirm: true, envFileFlag: ".env"}); err != nil {
 			t.Fatalf("migrate failed: %v", err)
 		}
 	})
+	migrated, err := vault.LoadDefault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	listNamesFrom(t, migrated)
 
 	dsoComposePath := filepath.Join(dir, migratedComposeFilename)
 	if _, err := os.Stat(dsoComposePath); err != nil {

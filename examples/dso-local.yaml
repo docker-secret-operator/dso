@@ -5,6 +5,9 @@ providers:
   local:
     type: file
     config:
+      # Directory holding one file per secret (<name> or <name>.json).
+      # A relative path resolves against the working directory of the DSO
+      # process that reads it; use an absolute path for the agent service.
       path: "./.secrets"
 
 logging:
@@ -16,5 +19,7 @@ secrets:
     inject:
       type: file
       path: "/run/secrets/pg_pass"
+      uid: 1000   # file injection requires a non-root owner
+      gid: 1000
     mappings:
       password: "password"

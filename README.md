@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/brand/dso-horizontal.svg" alt="DSO — Docker Secret Operator" width="420">
+</p>
+
 # Docker Secret Operator (DSO)
 
 **Runtime secret injection and automatic rotation for Docker Compose — as a Docker CLI Plugin**
@@ -10,6 +14,13 @@
 > **Current version: latest**  
 > **Governance**: [View GOVERNANCE.md](GOVERNANCE.md) | **Roadmap**: [View ROADMAP.md](ROADMAP.md)
 
+> **Status: not production-qualified.** DSO is under active development. Its
+> production-qualification gates (real-Docker verification across environments,
+> live systemd, release approval) are open; see
+> [deferred-production-qualification.md](docs/milestones/deferred-production-qualification.md).
+> Real-Docker integration tests run in hosted CI for some scenarios only, and
+> not every run has been green. Evaluate it on non-critical workloads first.
+
 ---
 
 ## What is DSO?
@@ -18,7 +29,7 @@ DSO is a runtime secret injection daemon for Docker and Docker Compose. It solve
 
 **In 30 seconds:**
 - Inject secrets from AWS Secrets Manager, Azure Key Vault, HashiCorp Vault, or local encrypted storage
-- Automatically rotate containers when secrets change — zero-downtime rolling swap by default
+- Automatically recreate, roll or signal containers when secrets change (the default strategy is `restart`, which has a brief outage; see [Rotation Strategies](#rotation-strategies))
 - Keep secrets off host disk; file injection (`dsofile://`) keeps them out of `docker inspect` too
 - Single Docker host per agent (no Kubernetes required)
 
@@ -28,18 +39,18 @@ DSO is a runtime secret injection daemon for Docker and Docker Compose. It solve
 
 | Feature | Description |
 |---------|-------------|
-| **Smart Polling with Adaptive Intervals** | Adaptive polling interval component (5s aggressive → 30s baseline → 5m backoff based on activity). **Not currently on a production code path** — no API-call reduction is delivered today; see [Smart Polling](docs/SMART_POLLING.md) for current status. Provider polling and rotation are performed by the agent's trigger engine. |
-| **Event-Driven Rotation** | Two-tier triggering: immediate Docker container events (Tier 2) combined with continuous adaptive polling (Tier 1) detect secret changes in <5s and trigger zero-downtime rotations without polling delays. See [Event-Driven Rotation](docs/EVENT_DRIVEN_ROTATION.md) for details. |
+| **Provider Polling** | The agent polls each secret whose rotation is enabled at `agent.watch.polling_interval` (default `5m`). While the value is unchanged the interval grows by 1.5× per poll up to 4× the base, and it returns to the base after a change (`internal/agent/trigger.go`). The separate `SmartPoller` component is **not wired** into the agent; see [Smart Polling](docs/SMART_POLLING.md). |
+| **Rotation Triggers** | A rotation is triggered by provider polling, by the signed webhook `POST /api/events/secret-update`, by `docker dso rotate` / `docker dso sync --secret`, or by the WebUI/REST manual rotation. Docker container events register and track containers; they do not detect provider-side secret changes. See [Event-Driven Rotation](docs/EVENT_DRIVEN_ROTATION.md). |
 | **Zero-Persistence (Cloud Mode)** | Plaintext secrets never written to disk; held only in process memory and tmpfs. File injection (`dsofile://`) also keeps secrets out of `docker inspect`; env injection (`dso://`) is intentionally visible there. Local Mode makes a narrower guarantee — see [Security Model](#security-model) |
-| **Rolling Rotation** | Zero-downtime blue-green container swap — new container starts, health-checked, old container stops |
-| **Multi-Provider** | Works with AWS Secrets Manager, Azure Key Vault, HashiCorp Vault, or local encrypted storage |
+| **Rolling Rotation** | Opt-in (`strategy: rolling`). A candidate container starts beside the original, must pass health checks, and only then replaces it. Refused before any change for containers with Docker-published host ports or host networking; designed to avoid an outage only when the DSO proxy owns the ports or the service publishes none. Zero downtime is **not** claimed as verified; see [Rotation Strategies](#rotation-strategies). |
+| **Multi-Provider** | Works with AWS Secrets Manager, Azure Key Vault, HashiCorp Vault, Huawei Cloud, or local encrypted storage |
 | **Non-Root Operation** | Members of the `dso` group can run all standard commands without `sudo` |
-| **Deterministic Rollback** | Failed rotations automatically restore the previous container state |
-| **TCP Proxy** | DSO owns host port bindings (e.g. MySQL 3306) so traffic is never interrupted during rotation |
-| **Crash Recovery** | Agent restarts automatically recover orphaned containers and resume incomplete rotations |
+| **Rollback on Failure** | A failed rotation attempts to restore the previous container. States DSO cannot resolve safely are preserved for manual recovery and block further rotations of that service (`docker dso recovery list`) |
+| **TCP Proxy** | DSO can own host port bindings (e.g. MySQL 3306) so a rolling rotation can switch traffic to the new container. The proxy runs inside the agent process, so proxied connections do not survive an agent restart |
+| **Crash Recovery** | On start the agent resolves rotations interrupted by a crash from its rotation journal, or preserves them for manual recovery when it cannot do so safely |
 | **Transactional Setup** | `docker dso setup` runs a Detect → Validate → Plan → Preview → Apply pipeline; every operation is recorded and rolled back automatically on failure |
-| **Doctor & Repair** | `docker dso doctor` runs 17+ named diagnostic checks; the repair engine applies safe fixes automatically and prompts for confirmation on riskier operations |
-| **Production-Ready** | systemd integration, crash recovery, Prometheus metrics, comprehensive monitoring |
+| **Doctor & Repair** | `docker dso doctor` runs named diagnostic checks (`DSO-DOCTOR-*`); `docker dso repair` applies narrowly scoped fixes |
+| **Operations Tooling** | systemd unit, rotation journal and crash recovery, Prometheus metrics, structured logs, audit log. Not production-qualified (see the status note above) |
 | **No Swarm/Kubernetes** | Works with standard `docker compose` on any machine |
 
 ---
@@ -78,7 +89,7 @@ docker dso up -d
 docker dso status
 ```
 
-### For Production (Agent Mode with Cloud Provider)
+### Agent Mode with a Cloud Provider
 
 ```bash
 # 1. Install DSO system-wide
@@ -98,7 +109,20 @@ sudo docker dso system restart
 
 # 6. Check agent status
 docker dso status
+
+# 7. (Optional) Turn on the browser dashboard: creates the operator login, offers the
+#    restart, and prints the URL once it is actually serving
+docker dso ui enable
 ```
+
+The dashboard is served by the agent, so it needs agent mode; local mode has none.
+`docker dso ui` shows its state and `docker dso ui status` the details. See
+**[Web UI](docs/webui.md)** for credentials, the restart, and remote access over an SSH tunnel.
+
+Provider plugins come from the release archive installed by `scripts/install.sh`.
+`sudo docker dso system setup --provider <name>` only verifies that a plugin is
+installed in `/usr/local/lib/dso/plugins` (or `$DSO_PLUGIN_DIR`) and records its
+hash in `hashes.txt`, which the agent requires before it launches the plugin.
 
 ### Local Development (no systemd)
 
@@ -144,6 +168,8 @@ docker dso setup --mode agent --provider aws
 # Preview the install plan before applying anything
 docker dso setup --mode agent --provider aws --dry-run
 ```
+
+Local mode does not run the agent, so it has no browser dashboard (see `docker dso ui`).
 
 ---
 
@@ -192,25 +218,25 @@ pinning, and the release-signature verification model.
 
 ```
 Secret Backend (AWS / Azure / Vault / Local)
-    ↓ polling every 30s–5m (adaptive)
+    ↓ polling (watch interval with backoff) or signed webhook
 DSO Agent detects secret change
     ↓
 Acquire distributed lock (prevent concurrent rotation)
     ↓
-Create new container with updated secret env
+Recreate container (restart) or start candidate (rolling)
     ↓
-Health check new container
+Health check candidate (if rolling)
     ↓
-Atomic swap (rename old → backup, new → active)
+Swap container (restart / atomic swap)
     ↓
-DSO TCP Proxy re-routes traffic to new container
+Optional: DSO TCP Proxy re-routes traffic to new container
     ↓
 Stop old container
     ↓
 Rollback on failure (auto-restore previous state)
 ```
 
-**Result**: Secrets never written to host disk. Zero-downtime rolling rotation completes in ~30 seconds. Failed rotations automatically restore the previous state.
+**Result**: Secrets never written to host disk. Rolling rotation verifies candidate health before swap; restart strategy recreates container with updated env. Failed rotations attempt automatic rollback.
 
 ---
 
@@ -273,7 +299,7 @@ See **[Getting Started Guide](docs/getting-started.md)** for detailed setup inst
 ## Configuration
 
 Configuration lives at `/etc/dso/dso.yaml` (Cloud/Agent mode) or `./dso.yaml` (Local mode).  
-Members of the `dso` group can read and edit `/etc/dso/dso.yaml` without `sudo`.
+Members of the `dso` group can read `/etc/dso/dso.yaml`; editing it requires `sudo` (the file holds credentials and is consumed by the root agent).
 
 ### Cloud Mode — AWS Example
 
@@ -332,15 +358,15 @@ mode: agent
 providers:
   vault:
     type: vault
-    auth:
-      method: token
-      params:
-        address: https://vault.example.com:8200
-        token: "${VAULT_TOKEN}"
+    config:
+      # HTTPS required for non-loopback hosts (http://127.0.0.1:8200 permitted for dev)
+      address: https://vault.example.com:8200
+      # Static token auth only. Put literal token here and keep file 0600/0640.
+      token: REPLACE_WITH_VAULT_TOKEN
+      mount: secret
 
 agent:
   watch:
-    mode: polling
     polling_interval: "30s"
 
 secrets:
@@ -414,8 +440,8 @@ After running `docker dso setup`, all DSO directories and the agent socket are g
 
 | Path | Permissions | Notes |
 |------|------------|-------|
-| `/etc/dso/` | `0775 root:dso` | Group members can list and read |
-| `/etc/dso/dso.yaml` | `0664 root:dso` | Group members can read and edit |
+| `/etc/dso/` | `0750 root:dso` | Group members can list and read; only root can write |
+| `/etc/dso/dso.yaml` | `0640 root:dso` | Group members can read; only root can edit |
 | `/run/dso/dso.sock` | `0660 root:dso` | Group members can connect to agent |
 
 Add your user to the `dso` group once and all DSO commands work without `sudo`:
@@ -428,9 +454,9 @@ newgrp dso                   # Apply immediately without logout
 docker dso watch
 docker dso status
 docker dso compose up
-vi /etc/dso/dso.yaml
 
 # These still require sudo (system-level operations):
+sudo vi /etc/dso/dso.yaml
 sudo docker dso system enable
 sudo systemctl restart dso-agent
 ```
@@ -452,8 +478,8 @@ Secret Backends (AWS / Azure / Vault / Local)
     │  Crash Recovery                  │
     └──────────────────────────────────┘
          │              │              │
-    IPC Socket     REST API      Docker Plugin Socket
-  /run/dso/dso.sock  :8471      /run/docker/plugins/dso.sock
+    IPC Socket     REST API
+  /run/dso/dso.sock  :8471
          │
     Docker Host Containers
 ```
@@ -464,7 +490,6 @@ Secret Backends (AWS / Azure / Vault / Local)
 |----------|---------|---------|
 | `127.0.0.1:8471` | TCP | REST API — health, metrics, events, webhook |
 | `/run/dso/dso.sock` | Unix | IPC — CLI→agent communication |
-| `/run/docker/plugins/dso.sock` | Unix | Docker V2 secret driver plugin |
 | Dynamic (e.g. `3306`) | TCP | DSO TCP Proxy — owns container host port bindings |
 
 **Design principles**:
@@ -568,9 +593,9 @@ See **[Operational Guide](docs/operational-guide.md)** for day-2 operations, mon
 
 | Strategy | Behaviour | Use Case |
 |----------|-----------|---------|
-| `rolling` | Zero-downtime blue-green swap. New container starts, health-checked, old container stops. DSO TCP Proxy holds port bindings. | **Default — production databases, APIs** |
-| `restart` | Stop old container, start new container with updated env. Brief downtime. | Stateless services where downtime is acceptable |
-| `signal` | Send SIGHUP to running container (no restart). | Applications that reload config on SIGHUP |
+| `restart` | Stop old container, start new container with updated env. Brief downtime. | **Default** — simple, deterministic container recreation |
+| `rolling` | Candidate container starts beside original, health-checked, then replaces it. Requires proxy or non-published ports. | Production workloads where port proxying is configured |
+| `signal` | Send reload signal (e.g. SIGHUP) to running container (no restart). | Applications that support configuration reload |
 | `none` | Update secret cache only, no container action. | Manual rotation workflows |
 
 Configure per-secret or globally in `dso.yaml`:
@@ -578,7 +603,7 @@ Configure per-secret or globally in `dso.yaml`:
 ```yaml
 defaults:
   rotation:
-    strategy: rolling           # applies to all secrets unless overridden
+    strategy: restart           # applies to all secrets unless overridden
 
 secrets:
   - name: api_keys
@@ -662,6 +687,7 @@ Working examples for common providers:
 | **[Persistence Model](docs/PERSISTENCE_MODEL.md)** | What data DSO persists |
 | **[GitHub Action](docs/github-action.md)** | CI validation via `docker dso validate`, version pinning, security model |
 | **[Notifications](docs/notifications.md)** | Rotation/recovery event webhooks, payload, delivery semantics, security model |
+| **[Web UI](docs/webui.md)** | Optional browser dashboard: enabling it, pages, authentication, security model |
 
 ---
 

@@ -10,15 +10,37 @@ BIN_DIR_SYSTEM    := /usr/local/bin
 PLUGIN_DIR_USER   := $(HOME)/.docker/cli-plugins
 BIN_DIR_USER      := $(HOME)/.local/bin
 
-.PHONY: all build test lint clean install install-user fmt vet docs
+.PHONY: all build test lint clean install install-user fmt vet docs webui-build test-audit-privileged
 
 all: build
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o $(BINARY) $(CMD)
 
+# Regenerates internal/webui/assets/ from the Next.js source in web/. This is
+# the project's single source of truth for that step -- see
+# scripts/build-webui.sh for details and scripts/build-release.sh / CI
+# (.github/workflows/ci.yml "webui" job), both of which call it.
+webui-build:
+	./scripts/build-webui.sh
+
 test:
-	go test ./...
+	go test -tags dsotest ./...
+	go test -run SecretEnforced ./internal/...
+
+# Wrong-owner audit tests change file ownership, so they need root. Without root they SKIP (reported as
+# UNVERIFIED, never as passed). Run this target in a privileged CI job or on a disposable host:
+#   make test-audit-privileged
+# The tests use private temporary directories only and never touch /var/lib/dso.
+test-audit-privileged:
+	go test -c -o $(CURDIR)/audit.privileged.test ./internal/audit
+	sudo $(CURDIR)/audit.privileged.test -test.run 'WrongOwner' -test.v
+	rm -f $(CURDIR)/audit.privileged.test
+
+# Mandatory synthetic security qualification (Linux, unprivileged user namespaces): release-build security
+# tests and the real-agent harness in an isolated namespace. Fails if any required test does not run.
+test-security-qualification:
+	./scripts/qualify-security.sh
 
 vet:
 	go vet ./...

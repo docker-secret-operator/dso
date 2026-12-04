@@ -1,9 +1,13 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"strings"
 
 	"github.com/spf13/cobra"
 )
@@ -34,6 +38,7 @@ Examples:
 	cmd.AddCommand(newSystemRestartCmd())
 	cmd.AddCommand(newSystemLogsCmd())
 	cmd.AddCommand(newSystemSetupCmd())
+	cmd.AddCommand(newSystemDoctorCmd())
 
 	return cmd
 }
@@ -46,67 +51,239 @@ func newSystemStatusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
 		Short: "Show DSO agent service status",
-		Long: `Display the current status of the DSO agent systemd service.
+		Long: `Display the current state of the dso-agent systemd service, as reported by
+systemd (LoadState, ActiveState, SubState, UnitFileState). Read-only; root is
+not required.
 
-Shows whether the service is running, enabled, and any recent errors.
+The service is reported as "running" only when systemd reports
+ActiveState=active and SubState=running.
+
+Exit status (mirrors the LSB status convention used by systemctl):
+  0  the service is running
+  3  the unit is installed but not running (stopped, failed, starting,
+     restarting, stopping, reloading, or active without a running main process)
+  4  the unit is not installed (systemd reports LoadState=not-found)
+  1  the state could not be determined (systemd unavailable on this host,
+     permission denied, or an unexpected systemctl error)
 
 Examples:
   docker dso system status              # Show agent service status`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return showSystemStatus()
+			return runSystemStatus(cmd.Context(), cmd.OutOrStdout(), systemCmdRunner)
 		},
 	}
 }
 
-func showSystemStatus() error {
-	// Check if running as root for agent mode
-	if os.Geteuid() != 0 {
-		return fmt.Errorf("system commands require root privileges (run with sudo)")
+// Exit statuses of `docker dso system status`, in addition to 0 (running) and 1
+// (state unknown: systemd unavailable, permission denied, unexpected error).
+// They mirror the LSB status codes `systemctl status` itself uses.
+const (
+	exitServiceNotRunning   = 3
+	exitServiceNotInstalled = 4
+)
+
+// agentUnit is the systemd unit `docker dso system ...` manages.
+const agentUnit = "dso-agent" // the systemd service unit name, not a command
+
+// commandRunner is the seam `docker dso system status` uses to run systemctl and
+// journalctl, so tests can substitute a fake and never touch the host.
+type commandRunner interface {
+	// LookPath reports whether the named executable is available.
+	LookPath(name string) (string, error)
+	// Run executes name with args and returns its stdout and stderr.
+	Run(ctx context.Context, name string, args ...string) (stdout, stderr string, err error)
+}
+
+type execCommandRunner struct{}
+
+func (execCommandRunner) LookPath(name string) (string, error) { return exec.LookPath(name) }
+
+func (execCommandRunner) Run(ctx context.Context, name string, args ...string) (string, string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var stdout, stderr bytes.Buffer
+	// #nosec G204 -- name is a fixed systemd tool ("systemctl"/"journalctl")
+	// and args are fixed strings plus the constant agentUnit
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	return stdout.String(), stderr.String(), err
+}
+
+// systemCmdRunner is the runner used by the real command.
+var systemCmdRunner commandRunner = execCommandRunner{}
+
+// serviceStatus is the interpreted systemd state of the agent unit.
+type serviceStatus struct {
+	State         string // running, exited, stopped, failed, starting, restarting, stopping, reloading, active, not-running, not-installed, systemd-unavailable, permission-denied, unknown
+	Summary       string // one-line human description of what is true
+	LoadState     string
+	ActiveState   string
+	SubState      string
+	UnitFileState string
+	Result        string
+	Detail        string // underlying systemctl error text, when any
+}
+
+func (s serviceStatus) exitCode() int {
+	switch s.State {
+	case "running":
+		return 0
+	case "not-installed":
+		return exitServiceNotInstalled
+	case "systemd-unavailable", "permission-denied", "unknown":
+		return 1
+	default:
+		return exitServiceNotRunning
+	}
+}
+
+// querySystemdUnit asks systemd for the unit's state and interprets it.
+func querySystemdUnit(ctx context.Context, r commandRunner, unit string) serviceStatus {
+	if _, err := r.LookPath("systemctl"); err != nil {
+		return serviceStatus{
+			State:   "systemd-unavailable",
+			Summary: "systemctl was not found: this host is not managed by systemd (for example macOS or a container), so the agent service state cannot be determined",
+			Detail:  err.Error(),
+		}
 	}
 
-	fmt.Println()
-	fmt.Println("┌──────────────────────────────────────┐")
-	fmt.Println("│   DSO Agent Service Status           │")
-	fmt.Println("├──────────────────────────────────────┤")
-
-	// Get service status
-	cmd := exec.Command("systemctl", "show", "dso-agent", "--property=ActiveState,SubState,ExecMainStatus")
-	output, err := cmd.CombinedOutput()
+	stdout, stderr, err := r.Run(ctx, "systemctl", "show", unit, "--no-pager",
+		"--property=LoadState,ActiveState,SubState,UnitFileState,Result")
 	if err != nil {
-		fmt.Println("│ Service:    not found                │")
-		fmt.Println("│ Status:     ✗ not installed         │")
-	} else {
-		fmt.Printf("│ Service:    dso-agent                │\n")
-		fmt.Printf("│ Status:     ✓ running                │\n")
-		outputStr := string(output)
-		if len(outputStr) > 30 {
-			outputStr = outputStr[:30]
+		return classifySystemctlError(stdout, stderr, err)
+	}
+
+	props := parseSystemctlShow(stdout)
+	st := serviceStatus{
+		LoadState:     props["LoadState"],
+		ActiveState:   props["ActiveState"],
+		SubState:      props["SubState"],
+		UnitFileState: props["UnitFileState"],
+		Result:        props["Result"],
+	}
+	if st.LoadState == "not-found" {
+		st.State = "not-installed"
+		st.Summary = "the " + unit + " unit is not installed (systemd reports LoadState=not-found)"
+		return st
+	}
+	if st.ActiveState == "" {
+		st.State = "unknown"
+		st.Summary = "systemctl returned no ActiveState for " + unit + "; the state could not be determined"
+		st.Detail = strings.TrimSpace(stdout)
+		return st
+	}
+	st.State, st.Summary = interpretActiveState(st.ActiveState, st.SubState, st.Result)
+	return st
+}
+
+// interpretActiveState maps systemd's ActiveState/SubState to what is true.
+// It reports "running" only for ActiveState=active with SubState=running.
+func interpretActiveState(active, sub, result string) (string, string) {
+	switch active {
+	case "active":
+		switch sub {
+		case "running":
+			return "running", "running"
+		case "exited":
+			return "exited", "active (exited): the unit's process has exited; systemd still marks the unit active (oneshot/RemainAfterExit), but no agent process is running"
+		default:
+			return "active", fmt.Sprintf("active (%s): systemd marks the unit active but no running main process is reported", sub)
 		}
-		fmt.Printf("│ Output:     %s│\n", outputStr)
-	}
-
-	// Check if enabled
-	enableCmd := exec.Command("systemctl", "is-enabled", "dso-agent")
-	if enableCmd.Run() == nil {
-		fmt.Println("│ Enabled:    ✓ yes                    │")
-	} else {
-		fmt.Println("│ Enabled:    - no                     │")
-	}
-
-	// Get recent logs
-	logsCmd := exec.Command("journalctl", "-u", "dso-agent", "-n", "1", "--no-pager")
-	if logsOutput, err := logsCmd.CombinedOutput(); err == nil {
-		logsStr := string(logsOutput)
-		if len(logsStr) > 34 {
-			logsStr = logsStr[:34]
+	case "reloading":
+		return "reloading", "reloading: systemd is reloading the unit"
+	case "inactive":
+		return "stopped", fmt.Sprintf("stopped (inactive/%s)", sub)
+	case "failed":
+		if result != "" && result != "success" {
+			return "failed", fmt.Sprintf("failed (%s, result=%s)", sub, result)
 		}
-		fmt.Printf("│ Last log:   %s│\n", logsStr)
+		return "failed", fmt.Sprintf("failed (%s)", sub)
+	case "activating":
+		if sub == "auto-restart" {
+			return "restarting", "restarting: the agent exited and systemd will restart it (activating/auto-restart)"
+		}
+		return "starting", fmt.Sprintf("starting (activating/%s): not running yet", sub)
+	case "deactivating":
+		return "stopping", fmt.Sprintf("stopping (deactivating/%s)", sub)
+	default:
+		return "not-running", fmt.Sprintf("not running: systemd reports ActiveState=%s SubState=%s", active, sub)
+	}
+}
+
+// classifySystemctlError interprets a failed `systemctl show`.
+func classifySystemctlError(stdout, stderr string, err error) serviceStatus {
+	msg := strings.TrimSpace(stderr)
+	if msg == "" {
+		msg = strings.TrimSpace(stdout)
+	}
+	if msg == "" {
+		msg = err.Error()
+	}
+	lower := strings.ToLower(msg)
+	switch {
+	case strings.Contains(lower, "not been booted with systemd"),
+		strings.Contains(lower, "failed to connect to bus"),
+		strings.Contains(lower, "host is down"),
+		strings.Contains(lower, "systemd is not running"):
+		return serviceStatus{State: "systemd-unavailable", Summary: "systemd is not running on this host (not booted with systemd, or its bus is unreachable), so the agent service state cannot be determined", Detail: msg}
+	case strings.Contains(lower, "could not be found"), strings.Contains(lower, "no such unit"):
+		return serviceStatus{State: "not-installed", Summary: "the " + agentUnit + " unit is not installed", Detail: msg}
+	case strings.Contains(lower, "access denied"),
+		strings.Contains(lower, "permission denied"),
+		strings.Contains(lower, "interactive authentication required"):
+		return serviceStatus{State: "permission-denied", Summary: "permission denied while querying systemd; the state could not be determined", Detail: msg}
+	default:
+		return serviceStatus{State: "unknown", Summary: "systemctl failed; the agent service state could not be determined", Detail: msg}
+	}
+}
+
+// parseSystemctlShow parses `systemctl show` KEY=VALUE output.
+func parseSystemctlShow(out string) map[string]string {
+	props := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if ok {
+			props[k] = v
+		}
+	}
+	return props
+}
+
+// runSystemStatus prints the interpreted unit state and returns an
+// exitCodeError when the service is not running (see the command's Long).
+func runSystemStatus(ctx context.Context, w io.Writer, r commandRunner) error {
+	st := querySystemdUnit(ctx, r, agentUnit)
+
+	lines := []string{"", "DSO agent service (" + agentUnit + ")", "  State:    " + st.Summary}
+	if st.ActiveState != "" {
+		lines = append(lines, fmt.Sprintf("  systemd:  LoadState=%s ActiveState=%s SubState=%s", st.LoadState, st.ActiveState, st.SubState))
+	}
+	if st.UnitFileState != "" {
+		lines = append(lines, "  Enabled:  "+st.UnitFileState)
+	}
+	if st.Detail != "" {
+		lines = append(lines, "  Detail:   "+st.Detail)
+	}
+	if st.State != "running" && st.State != "systemd-unavailable" && st.State != "not-installed" {
+		if out, _, err := r.Run(ctx, "journalctl", "-u", agentUnit, "-n", "1", "--no-pager", "-o", "cat"); err == nil {
+			if last := strings.TrimSpace(out); last != "" {
+				lines = append(lines, "  Last log: "+last)
+			}
+		}
+	}
+	lines = append(lines, "")
+	if _, err := fmt.Fprintln(w, strings.Join(lines, "\n")); err != nil {
+		return err
 	}
 
-	fmt.Println("└──────────────────────────────────────┘")
-	fmt.Println()
-
-	return nil
+	code := st.exitCode()
+	if code == 0 {
+		return nil
+	}
+	return &exitCodeError{code: code, err: fmt.Errorf("%s: %s", agentUnit, st.Summary)}
 }
 
 // ════════════════════════════════════════════════════════════════════════════

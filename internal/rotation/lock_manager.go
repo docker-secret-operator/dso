@@ -10,6 +10,8 @@ import (
 
 	"go.uber.org/zap"
 	"golang.org/x/sys/unix"
+
+	"github.com/docker-secret-operator/dso/internal/securefs"
 )
 
 // FileLock provides file-based advisory locking for container-level synchronization
@@ -200,7 +202,7 @@ func (fl *FileLock) AcquireLock(containerID string, timeout time.Duration) error
 	// #nosec G304 -- containerID is already sanitized by sanitizeLockName
 	// above (strips "/", "\", the OS path separator, and ".."), so lockFile
 	// cannot escape fl.lockDir
-	f, err := os.OpenFile(lockFile, os.O_CREATE|os.O_RDWR, 0600)
+	f, err := os.OpenFile(lockFile, os.O_CREATE|os.O_RDWR|securefs.NoFollow, 0600) // #nosec G304 -- name sanitized above; never follows a link
 	if err != nil {
 		return fmt.Errorf("failed to open lock file: %w", err)
 	}

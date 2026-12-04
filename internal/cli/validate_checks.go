@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -8,7 +9,6 @@ import (
 
 	"github.com/docker-secret-operator/dso/internal/compose"
 	"github.com/docker-secret-operator/dso/internal/setup"
-	"github.com/docker-secret-operator/dso/pkg/vault"
 	"gopkg.in/yaml.v3"
 )
 
@@ -248,10 +248,27 @@ func checkReferenceConsistency(refs []dsoReference) setup.DoctorCheck {
 	}
 }
 
+// listVaultNames returns the secret names of one project through the agent, which authorizes and records
+// the listing: validate holds no audit writer of its own and never opens the vault. Tests replace it.
+var listVaultNames = func(project string) ([]string, error) {
+	client, err := dialVaultAgent()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = client.Close() }()
+	resp, err := client.VaultList(project)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Error != "" {
+		return nil, errors.New(resp.Error)
+	}
+	return resp.Paths, nil
+}
+
 // checkSecretExistence performs read-only, metadata/existence-only lookups
-// for each distinct (project, path) reference. It never retrieves or
-// prints a secret's plaintext value -- vault.Get returns a value, but only
-// the error (found/not-found) is ever inspected here.
+// for each distinct (project, path) reference. It receives secret names
+// only, never a value.
 //
 // Cloud-mode provider secrets are explicitly out of scope: pkg/api's
 // SecretProvider interface exposes only GetSecret (which returns the
@@ -275,18 +292,25 @@ func checkSecretExistence(refs []dsoReference) []setup.DoctorCheck {
 		}
 	}
 
-	v, err := vault.LoadDefault()
-	if err != nil {
-		return []setup.DoctorCheck{{
-			ID: "DSO-VALIDATE-006", Category: validateCatSecrets, Status: setup.DoctorInfo,
-			Name: "Secret existence", Description: "Whether each referenced secret exists in its backing store",
-			Detail: fmt.Sprintf("NOT CHECKED / local vault unavailable (%v) -- run 'docker dso init' or verify DSO_MASTER_KEY", err),
-		}}
-	}
-
+	present := map[key]bool{}
+	listed := map[string]bool{}
 	var missing []string
 	for _, k := range unique {
-		if _, getErr := v.Get(k.project, k.path); getErr != nil {
+		if !listed[k.project] {
+			names, err := listVaultNames(k.project)
+			if err != nil {
+				return []setup.DoctorCheck{{
+					ID: "DSO-VALIDATE-006", Category: validateCatSecrets, Status: setup.DoctorInfo,
+					Name: "Secret existence", Description: "Whether each referenced secret exists in its backing store",
+					Detail: fmt.Sprintf("NOT CHECKED / local vault names unavailable (%v)", err),
+				}}
+			}
+			listed[k.project] = true
+			for _, n := range names {
+				present[key{k.project, n}] = true
+			}
+		}
+		if !present[k] {
 			missing = append(missing, k.project+"/"+k.path)
 		}
 	}

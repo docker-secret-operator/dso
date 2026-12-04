@@ -3,28 +3,38 @@ package cli
 import (
 	"context"
 	"fmt"
-	"os"
+	"path"
 	"strings"
 	"time"
 
-	"github.com/docker-secret-operator/dso/internal/rotation"
+	"github.com/docker-secret-operator/dso/internal/audit"
+	"github.com/docker-secret-operator/dso/internal/auditgate"
+	"github.com/docker-secret-operator/dso/internal/injector"
 	"github.com/docker-secret-operator/dso/internal/util"
+	"github.com/docker-secret-operator/dso/pkg/api"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/client"
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
+	"go.uber.org/zap"
 )
+
+// defaultInjectDir is the tmpfs directory DSO mounts for file secrets
+// (SECURITY.md "File Injection"); it is the default --mount.
+const defaultInjectDir = "/run/secrets/dso"
 
 // InjectOptions holds flags for the inject command
 type InjectOptions struct {
 	Container string
 	Secret    string
 	Value     string
-	Mount     string
+	// ValueStdin reads the value from stdin instead of --value.
+	ValueStdin  bool
+	TrimNewline bool
+	Mount       string
 }
 
 var injectOpts = InjectOptions{
-	Mount: "/run/secrets",
+	Mount: defaultInjectDir,
 }
 
 // NewInjectCmd creates the inject command
@@ -40,13 +50,30 @@ This is a one-time injection useful for:
 - Ad-hoc secret updates
 - Emergency secret rotation
 
-The secret is mounted as a file inside the container. This does NOT
-persist to the vault or configuration - use configuration for persistent changes.
+The secret is written as a file (mode 0400, owner root) into a directory that
+must ALREADY be a tmpfs mount of the RUNNING target container; otherwise the
+command refuses and writes nothing, so plaintext never reaches the container's
+writable layer or a volume. Delivery uses 'docker exec' (the image needs sh,
+mktemp, base64 and sha256sum) and an atomic rename. This does NOT persist to the
+vault or configuration - use configuration for persistent changes.
 
-Examples:
-  docker dso inject --container my-app --secret db_password --value "secret123"
-  docker dso inject --container abc123 --secret api_key  # Prompts for value
-  echo "secret123" | docker dso inject --container my-app --secret pwd --mount /etc/secrets`,
+This is an administrative command: it acts on whichever container you name
+through the Docker endpoint in your environment (DOCKER_HOST, default
+/var/run/docker.sock); it does not require the container to be DSO-managed.
+
+Providing the value (safest first):
+  - Hidden prompt (default on a terminal).
+  - --value-stdin, or piping into the command: the exact bytes are injected;
+    a trailing newline is kept unless --trim-newline is given.
+  - --value: UNSAFE for real secrets. Command-line arguments are visible in
+    shell history, process listings (ps, /proc), CI logs and audit/diagnostic
+    tooling. Use it only for throwaway test values.
+
+Examples (synthetic values):
+  docker dso inject --container abc123 --secret api_key              # hidden prompt
+  printf %s "$NEW_VALUE" | docker dso inject --container my-app --secret pwd --value-stdin
+  docker dso inject --container my-app --secret tls_key --value-stdin < key.pem
+  docker dso inject --container my-app --secret scratch --value "test-only-value"  # unsafe`,
 		RunE: injectCommand,
 	}
 
@@ -55,9 +82,13 @@ Examples:
 	cmd.Flags().StringVar(&injectOpts.Secret, "secret", "",
 		"Secret path/name (required)")
 	cmd.Flags().StringVar(&injectOpts.Value, "value", "",
-		"Secret value (will prompt if not provided)")
-	cmd.Flags().StringVar(&injectOpts.Mount, "mount", "/run/secrets",
-		"Mount path inside container")
+		"UNSAFE for real secrets: visible in shell history, process lists and CI logs. Prefer --value-stdin or the prompt")
+	cmd.Flags().BoolVar(&injectOpts.ValueStdin, "value-stdin", false,
+		"Read the secret value from stdin (exact bytes, nothing trimmed)")
+	cmd.Flags().BoolVar(&injectOpts.TrimNewline, "trim-newline", false,
+		"Remove one trailing newline from stdin input (nothing else is trimmed)")
+	cmd.Flags().StringVar(&injectOpts.Mount, "mount", defaultInjectDir,
+		"Directory inside the container; must be an existing tmpfs mount")
 
 	return cmd
 }
@@ -72,24 +103,48 @@ func injectCommand(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--secret is required")
 	}
 
-	// 2. Get secret value (prompt if not provided)
-	if injectOpts.Value == "" {
-		fmt.Printf("Secret value for '%s': ", injectOpts.Secret)
-		// #nosec G115 -- os.Stdin.Fd() is a real OS file descriptor (always a
-		// small, non-negative int in practice); term.ReadPassword requires an int
-		valueBytes, err := term.ReadPassword(int(os.Stdin.Fd()))
-		if err != nil {
-			return fmt.Errorf("failed to read secret value: %w", err)
-		}
-		fmt.Println() // newline after password input
-		injectOpts.Value = string(valueBytes)
+	if err := validateInjectDestination(injectOpts.Mount, injectOpts.Secret); err != nil {
+		return err
+	}
 
+	// 2. Get secret value: --value (unsafe), else stdin/prompt with the same
+	// exact-byte semantics as `secret set`.
+	if cmd.Flags().Changed("value") {
+		if injectOpts.ValueStdin {
+			return fmt.Errorf("--value and --value-stdin are mutually exclusive")
+		}
 		if injectOpts.Value == "" {
 			return fmt.Errorf("secret value cannot be empty")
 		}
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "warning: --value puts the secret in the command line (shell history, process list, CI logs); prefer --value-stdin or the prompt")
+	} else {
+		v, err := readSecretValue(cmd, injectOpts.Secret, injectOpts.TrimNewline)
+		if err != nil {
+			return err
+		}
+		injectOpts.Value = v
 	}
 
-	// 3. Connect to Docker
+	// 3. A running agent owns the audit ledger: it performs the delivery. Standalone otherwise.
+	agentClient, err := runningAgent()
+	if err != nil {
+		return err
+	}
+	if agentClient != nil {
+		defer func() { _ = agentClient.Close() }()
+		if err := requireAgentDocker(); err != nil {
+			return err
+		}
+		id, err := agentInject(agentClient, &api.InjectRequest{Container: injectOpts.Container, Mount: injectOpts.Mount,
+			Name: injectOpts.Secret, Value: injectOpts.Value})
+		if err != nil {
+			return fmt.Errorf("injection failed: %w", err)
+		}
+		fmt.Printf("✓ Secret '%s' injected into container %s through the agent\n", injectOpts.Secret, util.ShortID(id))
+		return nil
+	}
+
+	// Connect to Docker
 	fmt.Printf("[DSO] Connecting to Docker...\n")
 	dockerClient, err := client.NewClientWithOpts(
 		client.FromEnv,
@@ -100,16 +155,22 @@ func injectCommand(cmd *cobra.Command, args []string) error {
 	}
 	defer func() { _ = dockerClient.Close() }()
 
-	// 4. Find container
+	// 4. Resolve the target ONCE and pin its full ID for every later call.
 	fmt.Printf("[DSO] Locating container '%s'...\n", injectOpts.Container)
-	containerID, err := findContainerID(dockerClient, injectOpts.Container)
+	inspect, err := inspectInjectTarget(dockerClient, injectOpts.Container)
 	if err != nil {
 		return fmt.Errorf("container not found: %w", err)
+	}
+	containerID := inspect.ID
+	if err := checkInjectTarget(inspect, injectOpts.Mount); err != nil {
+		return fmt.Errorf("refusing to inject into container %s: %w", util.ShortID(containerID), err)
 	}
 
 	fmt.Printf("[DSO] ✓ Found container %s\n", util.ShortID(containerID))
 
-	// 5. Inject secret via tar streaming
+	// 5. Inject through the hardened exec injector (tmpfs required, atomic
+	// rename, 0400, no plaintext in argv). The archive endpoint is NOT used: the
+	// daemon never reaches tmpfs mounts through it.
 	fmt.Printf("[DSO] Injecting secret into container...\n")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -118,8 +179,7 @@ func injectCommand(cmd *cobra.Command, args []string) error {
 		injectOpts.Secret: injectOpts.Value,
 	}
 
-	if err := rotation.StreamSecretToContainer(ctx, dockerClient, containerID,
-		injectOpts.Mount, secretData, 0, 0); err != nil {
+	if err := deliverInjected(ctx, dockerClient, containerID, injectOpts.Mount, injectOpts.Secret, secretData); err != nil {
 		return fmt.Errorf("injection failed: %w", err)
 	}
 
@@ -136,43 +196,62 @@ func injectCommand(cmd *cobra.Command, args []string) error {
 
 	// 7. Display success message
 	fmt.Printf("\n✓ Secret '%s' injected into container %s\n", injectOpts.Secret, util.ShortID(containerID))
-	fmt.Printf("  Mount point: %s/%s\n", injectOpts.Mount, injectOpts.Secret)
+	fmt.Printf("  Mount point: %s\n", path.Join(injectOpts.Mount, injectOpts.Secret))
 
 	return nil
 }
 
-// findContainerID finds a container by ID or name
-func findContainerID(dockerClient *client.Client, containerRef string) (string, error) {
+// deliverInjected writes the operator-supplied value under a durable delivery authorization for exactly
+// this container and file. Like local-mode 'up' and 'migrate', the command establishes its own audit writer
+// on the agent's ledger, so it is refused while an agent owns that ledger; there is no unaudited fallback.
+// A failed write may have partly happened: it is recorded as unknown and never retried.
+func deliverInjected(ctx context.Context, cli *client.Client, containerID, mount, name string, data map[string]string) error {
+	_, teardown, err := startAuditFoundation(zap.NewNop(), auditgate.Config{LedgerPath: localAuditPath()})
+	if err != nil {
+		return fmt.Errorf("durable audit ownership is required for secret injection: %w", err)
+	}
+	defer teardown()
+
+	ctx, grant, err := audit.BeginDelivery(ctx, audit.DeliverySpec{
+		Actor: localActor(), Provider: "operator-supplied", Secrets: []string{path.Join(mount, name)}, Destination: containerID})
+	if err != nil {
+		return err
+	}
+	state := audit.RotationUnknown
+	defer func() { grant.Finish(state) }()
+	if err := injector.InjectFilesWithOptions(ctx, cli, containerID, data, 0, 0,
+		injector.Options{Dir: mount, RequireTmpfs: true}); err != nil {
+		return err
+	}
+	state = audit.RotationCommitted
+	return nil
+}
+
+// validateInjectDestination rejects an unsafe directory or file name before any Docker or agent call.
+func validateInjectDestination(dir, name string) error {
+	return injector.ValidateDestination(dir, name)
+}
+
+// inspectInjectTarget resolves the container with a single inspect (Docker
+// accepts a name, a full ID or a UNIQUE ID prefix; an ambiguous prefix is an
+// error). There is no list-and-guess fallback: a reference that does not resolve
+// to exactly one container never selects "the first match".
+func inspectInjectTarget(dockerClient *client.Client, containerRef string) (container.InspectResponse, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-
-	// Try to inspect the container directly (works for both ID and name)
 	inspect, err := dockerClient.ContainerInspect(ctx, containerRef)
-	if err == nil {
-		return inspect.ID, nil
-	}
-
-	// If direct inspection fails, list containers and search by name
-	containers, err := dockerClient.ContainerList(ctx, container.ListOptions{})
 	if err != nil {
-		return "", fmt.Errorf("failed to list containers: %w", err)
+		return container.InspectResponse{}, fmt.Errorf("cannot resolve '%s' to exactly one container: %w", containerRef, err)
 	}
-
-	for _, c := range containers {
-		// Check by ID prefix
-		if strings.HasPrefix(c.ID, containerRef) {
-			return c.ID, nil
-		}
-
-		// Check by name (names include leading slash)
-		for _, name := range c.Names {
-			if strings.TrimPrefix(name, "/") == containerRef {
-				return c.ID, nil
-			}
-		}
+	if inspect.ContainerJSONBase == nil || inspect.ID == "" {
+		return container.InspectResponse{}, fmt.Errorf("daemon returned no identity for '%s'", containerRef)
 	}
+	return inspect, nil
+}
 
-	return "", fmt.Errorf("no container found matching '%s'", containerRef)
+// checkInjectTarget is the shared target gate (also applied by the agent).
+func checkInjectTarget(in container.InspectResponse, dir string) error {
+	return injector.CheckTarget(in, dir)
 }
 
 // verifySecretInjection checks if the secret file exists in the container with retry logic

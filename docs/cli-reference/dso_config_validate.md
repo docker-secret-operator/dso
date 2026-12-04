@@ -6,12 +6,15 @@ Validate DSO configuration for errors
 
 Validate checks the DSO configuration file for syntax errors and configuration issues.
 
-Checks performed:
-- YAML syntax validity
-- Required fields presence
-- Provider configuration validity
-- Path references accessibility
-- Value format correctness
+It runs exactly the validation the agent applies when it loads the file:
+- YAML syntax and schema decoding
+- Providers: a supported type (aws, azure, huawei, vault, file, env); the
+  native file/env providers accept only the settings their backends read
+- Secrets: name, injection type/path/UID/GID, rotation strategy, provider reference
+- WebUI credentials when the WebUI is enabled
+- Docker socket presence (DOCKER_HOST, or /var/run/docker.sock)
+
+Provider credentials and connectivity are not checked here; see 'docker dso doctor'.
 
 Examples:
   docker dso config validate              # Validate default config
@@ -30,7 +33,8 @@ dso config validate [flags]
 ### Options inherited from parent commands
 
 ```
-  -c, --config string   config file (searches: /etc/dso/dso.yaml, ./dso.yaml, dso.yaml) (default "dso.yaml")
+  -c, --config string   config file (default search order: /etc/dso/dso.yaml, ./dso.yaml, ~/.dso/dso.yaml; see 'dso config path') (default "dso.yaml")
+      --no-color        Disable ANSI colour in output (also honours NO_COLOR)
 ```
 
 ### SEE ALSO

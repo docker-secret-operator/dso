@@ -18,17 +18,29 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
 
+      - name: Allow unprivileged user namespaces on this ephemeral runner
+        # test/harness (not run with -short) runs below in the isolated runner, which needs user namespaces.
+        # If this cannot be set, those tests fail explicitly.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
       - name: Run tests with coverage
         run: |
-          go test -race -covermode=atomic -coverprofile=coverage.out ./...
+          # Assigned first so that a failing "go list" stops the step instead of narrowing the packages.
+          all=$(go list ./...)
+          # shellcheck disable=SC2046
+          go test -tags dsotest -race -covermode=atomic -coverprofile=coverage.out $(printf '%s\n' "$all" | grep -v '/test/harness$')
+          # The harness needs a root directory the audit path checks can trust. In a bare user namespace the
+          # host's "/" appears owned by nobody and is refused; the isolated runner provides a private one.
+          ISO_ROOT=1 scripts/isotest.sh go test -tags dsotest -race -covermode=atomic -coverprofile=coverage-harness.out ./test/harness
+          tail -n +2 coverage-harness.out >> coverage.out
           echo "✅ Tests with coverage completed"
 
       - name: Generate coverage report
@@ -48,7 +60,12 @@ jobs:
           echo "COVERAGE_PCT=${COVERAGE}" >> $GITHUB_ENV
 
       - name: Upload to Codecov
-        uses: codecov/codecov-action@v4
+        # Skip for fork PRs: CODECOV_TOKEN is a repository secret, and a
+        # pull_request-triggered job still has access to it even though the
+        # GITHUB_TOKEN above is read-only. A fork PR could otherwise exfiltrate
+        # the token via a crafted test/build step (P-05 finding).
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: codecov/codecov-action@b9fd7d16f6d7d1b5d2bec1a2887e65ceed900238 # v4
         with:
           file: ./coverage.out
           flags: unittests
@@ -61,7 +78,7 @@ jobs:
       - name: Check coverage thresholds
         run: |
           COVERAGE=$(tail -n 1 coverage.txt | awk '{print $NF}' | sed 's/%//')
-          THRESHOLD=30
+          THRESHOLD=60 # M1: raised from 30; local -short total at 8e69783 was 74.6%, margin for the race/atomic CI run
 
           if (( $(echo "$COVERAGE < $THRESHOLD" | bc -l) )); then
             echo "❌ Code coverage ${COVERAGE}% is below minimum threshold of ${THRESHOLD}%"
@@ -73,7 +90,7 @@ jobs:
 
       - name: Comment on PR with coverage
         if: github.event_name == 'pull_request'
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
@@ -95,7 +112,7 @@ jobs:
 
       - name: Upload coverage artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: coverage-reports
           path: |
@@ -122,10 +139,10 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
@@ -154,7 +171,7 @@ jobs:
             "pkg/config"
           )
 
-          THRESHOLD=30
+          THRESHOLD=55 # M1: raised from 30; lowest critical package locally is internal/injector at 65.5%
           FAILED=0
 
           for package in "${CRITICAL_PACKAGES[@]}"; do
@@ -174,7 +191,7 @@ jobs:
           echo "ℹ️ Critical packages: focus regression prevention on ${CRITICAL_PACKAGES[*]}"
 
       - name: Upload package coverage analysis
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: package-coverage-analysis
           path: package-coverage.txt
