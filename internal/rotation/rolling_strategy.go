@@ -229,8 +229,9 @@ func (rs *RollingStrategy) discardShadow(ctx context.Context, shadowID, shadowNa
 }
 
 // cleanupContainerWithRetry attempts to stop and remove a container with exponential backoff retry.
-// Makes 3 attempts: immediate, after 1s, after 2s. Logs at each attempt.
-func (rs *RollingStrategy) cleanupContainerWithRetry(ctx context.Context, containerID, backupName string, timeout int) {
+// Makes 3 attempts: immediate, after 1s, after 2s. Logs at each attempt. A nil
+// result means the container is gone.
+func (rs *RollingStrategy) cleanupContainerWithRetry(ctx context.Context, containerID, backupName string, timeout int) error {
 	maxAttempts := 3
 	sleepDurations := []time.Duration{0, 1 * time.Second, 2 * time.Second}
 
@@ -272,7 +273,7 @@ func (rs *RollingStrategy) cleanupContainerWithRetry(ctx context.Context, contai
 
 		// Try to remove the container
 		removeErr := rs.cli.ContainerRemove(ctx, containerID, container.RemoveOptions{Force: true})
-		if removeErr != nil {
+		if removeErr != nil && !client.IsErrNotFound(removeErr) {
 			if attempt < maxAttempts {
 				rs.logger.Warn("Failed to remove backup container, will retry",
 					zap.String("backup_name", backupName),
@@ -285,14 +286,16 @@ func (rs *RollingStrategy) cleanupContainerWithRetry(ctx context.Context, contai
 				zap.String("backup_name", backupName),
 				zap.Int("attempts", maxAttempts),
 				zap.Error(removeErr))
+			return fmt.Errorf("remove backup container %s: %w", backupName, removeErr)
 		}
 
-		// If we get here, both stop and remove succeeded
+		// If we get here, the container is removed
 		rs.logger.Info("Successfully cleaned up backup container",
 			zap.String("backup_name", backupName),
 			zap.Int("attempt", attempt))
-		return
+		return nil
 	}
+	return fmt.Errorf("backup container %s was not removed", backupName)
 }
 
 // Execute performs an atomic blue/green swap on a single container.
@@ -573,7 +576,7 @@ func (rs *RollingStrategy) Execute(ctx context.Context, containerID string, newE
 
 		// Check if rename actually succeeded despite error (race condition detection)
 		// Explicit state verification before recovery path
-		newInspect, inspectErr := rs.cli.ContainerInspect(ctx, newContainerID)
+		newInspect, inspectErr := rs.cli.ContainerInspect(swapCtx, newContainerID)
 		if inspectErr == nil && newInspect.Name != "" {
 			currentName := strings.TrimPrefix(newInspect.Name, "/")
 			if currentName == originalName {
@@ -605,8 +608,21 @@ func (rs *RollingStrategy) Execute(ctx context.Context, containerID string, newE
 verifySwap:
 	// VERIFICATION: Ensure atomic swap actually completed
 	// This is critical for detecting partial swap failures due to daemon crashes
-	if err := rs.verifyAtomicSwap(ctx, containerID, newContainerID,
-		originalName, backupName); err != nil {
+	// Both renames are done, so neither cancellation nor one failed inspect may
+	// turn this into a rollback.
+	var verifyErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Second)
+		}
+		vctx, vcancel := context.WithTimeout(swapCtx, rs.renameTimeout)
+		verifyErr = rs.verifyAtomicSwap(vctx, containerID, newContainerID, originalName, backupName)
+		vcancel()
+		if verifyErr == nil {
+			break
+		}
+	}
+	if err := verifyErr; err != nil {
 		rs.logger.Error("Atomic swap verification failed - state may be corrupted",
 			zap.String("original_id", containerID),
 			zap.String("new_id", newContainerID),
@@ -666,7 +682,12 @@ verifySwap:
 		zap.String("original_id", containerID))
 
 	stopTimeout := int(timeout.Seconds())
-	rs.cleanupContainerWithRetry(ctx, containerID, backupName, stopTimeout)
+	if err := rs.cleanupContainerWithRetry(ctx, containerID, backupName, stopTimeout); err != nil {
+		// The swap is committed, so the rotation stands. The unacknowledged cleanup
+		// intent stays in the journal for recovery.
+		rs.logger.Error("Rotation is committed but the old container is still present; remove it with: docker rm -f "+containerID, zap.Error(err))
+		return nil
+	}
 	rs.fault("after_cleanup_before_ack")
 	rs.ack(ctx, JournalEvent{Transition: TrCompleted})
 

@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -176,7 +177,12 @@ func (m *Manager) RegisterContainer(containerID, containerIP string, hostPort, c
 	backendID := containerID
 	addr := fmt.Sprintf("%s:%d", containerIP, containerPort)
 
-	if err := m.registry.Add(Backend{ID: backendID, Addr: addr}); err != nil {
+	err := m.registry.Add(Backend{ID: backendID, Addr: addr, Ports: map[int]int{hostPort: containerPort}})
+	if err != nil {
+		// A container with several mappings registers once per host port.
+		err = m.registry.AddPort(backendID, hostPort, containerPort)
+	}
+	if err != nil {
 		return fmt.Errorf("proxy: register container %s: %w", util.ShortID(containerID), err)
 	}
 	m.containerToBackendID.Store(containerID, backendID)
@@ -196,8 +202,15 @@ func (m *Manager) RegisterContainer(containerID, containerIP string, hostPort, c
 func (m *Manager) SwapBackend(oldContainerID, newContainerID, newContainerIP string, containerPort, hostPort int) error {
 	newAddr := fmt.Sprintf("%s:%d", newContainerIP, containerPort)
 
+	// The replacement takes over every port the original served.
+	ports := map[int]int{}
+	if old, ok := m.registry.Get(oldContainerID); ok {
+		maps.Copy(ports, old.Ports)
+	}
+	ports[hostPort] = containerPort
+
 	// Step 1: add new backend — router starts sending new connections immediately
-	if err := m.registry.Add(Backend{ID: newContainerID, Addr: newAddr}); err != nil {
+	if err := m.registry.Add(Backend{ID: newContainerID, Addr: newAddr, Ports: ports}); err != nil {
 		return fmt.Errorf("proxy: add new backend: %w", err)
 	}
 	m.containerToBackendID.Store(newContainerID, newContainerID)
@@ -275,7 +288,8 @@ func (m *Manager) RevertSwap(oldContainerID, newContainerID, oldContainerIP stri
 				util.ShortID(oldContainerID))
 		}
 		addr := fmt.Sprintf("%s:%d", oldContainerIP, containerPort)
-		if err := m.registry.Add(Backend{ID: oldContainerID, Addr: addr}); err != nil {
+		candidate, _ := m.registry.Get(newContainerID)
+		if err := m.registry.Add(Backend{ID: oldContainerID, Addr: addr, Ports: candidate.Ports}); err != nil {
 			return fmt.Errorf("proxy: revert swap: re-register original: %w", err)
 		}
 	}

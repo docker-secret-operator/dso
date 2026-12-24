@@ -323,10 +323,10 @@ func (s *Server) dispatch(pl *portListener, conn net.Conn) {
 	s.connsMu.Lock()
 	s.conns[conn] = legs
 	s.connsMu.Unlock()
-	go s.handleConn(conn, legs)
+	go s.handleConn(conn, legs, pl.binding.ListenPort)
 }
 
-func (s *Server) handleConn(client net.Conn, legs *connLegs) {
+func (s *Server) handleConn(client net.Conn, legs *connLegs, listenPort int) {
 	defer func() {
 		s.connsMu.Lock()
 		delete(s.conns, client)
@@ -336,7 +336,7 @@ func (s *Server) handleConn(client net.Conn, legs *connLegs) {
 		_ = client.Close()
 	}()
 
-	backend, err := s.router.Next()
+	backend, err := s.router.NextFor(listenPort)
 	if err != nil {
 		s.log.Warn("proxy: no backend — dropping connection",
 			zap.String("client", client.RemoteAddr().String()),
