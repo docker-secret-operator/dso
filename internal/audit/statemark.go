@@ -138,7 +138,18 @@ type stateMarker struct {
 	Lifecycle  markerLifecycle  `json:"lifecycle"`
 	Incident   *markerIncident  `json:"incident,omitempty"`
 	LastAck    *markerAck       `json:"last_ack,omitempty"`
-	Check      string           `json:"check"`
+	// Integrity is present exactly in format 3: external integrity enforcement was activated.
+	Integrity *markerIntegrity `json:"integrity,omitempty"`
+	Check     string           `json:"check"`
+}
+
+// markerFormatActivated marks an activated installation. Binaries that know only
+// markerFormat refuse it.
+const markerFormatActivated = 3
+
+type markerIntegrity struct {
+	LedgerID     string `json:"ledger_id"`
+	ActivationID string `json:"activation_id"`
 }
 
 func markerCheck(body []byte) string {
@@ -159,7 +170,13 @@ func encodeMarker(m stateMarker) []byte {
 
 func validateMarker(m stateMarker) error {
 	bad := func(f string, a ...any) error { return fmt.Errorf("%w: "+f, append([]any{ErrAuditMarker}, a...)...) }
-	if m.Format != markerFormat {
+	switch {
+	case m.Format == markerFormat && m.Integrity == nil:
+	case m.Format == markerFormatActivated && m.Integrity != nil:
+		if !isLowerHex(m.Integrity.LedgerID, 32) || !isLowerHex(m.Integrity.ActivationID, 32) {
+			return bad("invalid integrity identity")
+		}
+	default:
 		return bad("unsupported format %d", m.Format)
 	}
 	if !isLowerHex(m.Init.ID, 32) || (m.Init.Method != initFresh && m.Init.Method != initAdopted) ||
@@ -274,10 +291,15 @@ func decodeMarker(b []byte) (stateMarker, error) {
 	if err != nil {
 		return m, fmt.Errorf("%w: %v", ErrAuditMarker, err)
 	}
-	if v, ok := raw["format"]; !ok || string(v) != strconv.Itoa(markerFormat) {
+	required := []string{"format", "init", "ledger", "schema", "checkpoint", "lifecycle", "check"}
+	switch v, ok := raw["format"]; {
+	case ok && string(v) == strconv.Itoa(markerFormat):
+	case ok && string(v) == strconv.Itoa(markerFormatActivated):
+		required = append(required, "integrity")
+	default:
 		return m, fmt.Errorf("%w: unsupported marker format", ErrAuditMarker)
 	}
-	if err := strictKeys(raw, []string{"format", "init", "ledger", "schema", "checkpoint", "lifecycle", "check"}, []string{"incident", "last_ack"}); err != nil {
+	if err := strictKeys(raw, required, []string{"incident", "last_ack"}); err != nil {
 		return m, err
 	}
 	var u uint64
@@ -333,6 +355,20 @@ func decodeMarker(b []byte) (stateMarker, error) {
 		}
 		a.Reason = ReasonCode(rs)
 		m.LastAck = &a
+	}
+	if _, ok := raw["integrity"]; ok {
+		io, err := subObject(raw, "integrity", []string{"ledger_id", "activation_id"}, nil)
+		if err != nil {
+			return m, err
+		}
+		var in markerIntegrity
+		var e1, e2 error
+		in.LedgerID, e1 = rawString(io["ledger_id"])
+		in.ActivationID, e2 = rawString(io["activation_id"])
+		if e1 != nil || e2 != nil {
+			return m, fmt.Errorf("%w: integrity field type", ErrAuditMarker)
+		}
+		m.Integrity = &in
 	}
 	lo, err := subObject(raw, "ledger", []string{"dev", "ino"}, nil)
 	if err != nil {

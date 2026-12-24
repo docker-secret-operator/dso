@@ -224,6 +224,36 @@ the freed inode (ext4 does), and a replacement that agrees with the checkpoint i
 checkpoint could be lost unnoticed. This needs write access to the ledger directory. It is not cryptographic authenticity
 or rollback detection, which remain open (G025).
 
+### 3.14 External integrity enforcement (not qualified for production)
+
+Signed checkpoints of the audit ledger are published to an object store. After activation, protected operations
+(including web login) are refused unless that evidence is current within the limits you chose. Records written without
+authorization, such as outcomes, are still written.
+
+**Activate** (root, agent stopped, schema v2). Create the bucket with versioning and an Object Lock compliance default
+retention. Give the writer put, get and list only. Run `docker dso audit integrity keygen`, record the public key away
+from the host, then `docker dso audit integrity activate` with `--public-key`, `--policy`, both limits, the backend flags
+and `--declare-independent-store`. Record the ledger id it prints. There is no deactivation. If it stops half way, run
+the same command again.
+
+**Policies.** `strict` also refuses until the store has been checked since the process started. `bounded` continues from
+saved state within the limits. A restart or a clock set back does not renew the allowance.
+
+**Verify from another machine** with `docker dso audit integrity verify`, using your recorded ledger id and public keys and a
+separate reader credential. Alert on any non-zero status (20 stale, 21 missing, 22 conflict, 23 rollback, 24 invalid,
+25 unavailable). An idle healthy agent publishes again at half the age limit.
+
+**Violations are permanent here.** A missing, conflicting or unknown checkpoint, a rollback, or a checkpoint not signed by
+a trusted key restricts the installation. No restart or command clears it. Preserve the store, the ledger and the state
+directory and investigate. The same applies to a lost or compromised signing key: there is no recovery command, because
+anything the compromised key signs cannot authorize its own replacement. Tell verifiers with `--revoked`.
+
+**Rotate** a healthy key with `keygen` and `docker dso audit integrity rotate --new-public-key` (agent stopped).
+
+**Limits.** Records after the newest checkpoint are unprotected. Root or the DSO account can restore local state and keys;
+only the independent verifier and the store's retention limit that. Releases older than the audit state marker ignore
+activation. No real object store has been qualified.
+
 ## 4. Verification status (owner decision OD-D48)
 
 Five statuses are kept separate and none implies another: (1) Milestone 1 implementation completion; (2) local synthetic verification, run in the isolated runner; (3) hosted CI verification, **pending** until a separately authorized commit and push; (4) independent review, **not yet performed**; (5) production qualification, **not performed**; production deployment remains NO-GO.

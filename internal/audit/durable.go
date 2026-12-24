@@ -631,6 +631,11 @@ func openDurable(path string, opts openOptions) (*DurableSink, error) {
 		d.f = opts.wrapFile(f)
 	}
 	snap.v2 = cst.ver == schemaV2
+	// An activated installation starts restricted, whoever opened it: only an integrity runtime that has
+	// checked the evidence lifts this. Either trace of activation suffices, so removing one does not.
+	if !ackMode && (cur.Integrity != nil || integrityEvidencePresent(path)) {
+		snap.integrityOn, snap.integrityBlock = true, "integrity enforcement is activated but not established in this process"
+	}
 	d.snap.Store(snap)
 	d.mk, d.mkRaw = *cur, curRaw
 	d.mkReady.Store(true)

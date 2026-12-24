@@ -169,6 +169,8 @@ func (d *DurableSink) ineligible(s *healthSnap, life string) string {
 		return "the audit schema cannot carry a durable operation identity"
 	case d.now()-time.Duration(s.lastVerified) > staleFactor*d.interval:
 		return "ownership verification is stale"
+	case s.integrityOn:
+		return d.integrityIneligible(s)
 	}
 	return ""
 }

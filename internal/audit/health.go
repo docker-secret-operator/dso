@@ -106,6 +106,12 @@ type healthSnap struct {
 	consumed     uint64 // consumed authorizations (the compare-and-swap that linearizes consumption)
 	lastVerified int64  // monotonic ns of the last successful ownership verification (only increases)
 
+	// External integrity restriction (integrity_gate.go). Zero means not enforced.
+	integrityOn     bool
+	integrityBlock  string // non-empty: why new authorizations are refused
+	integrityUntil  int64  // monotonic ns after which external evidence counts as stale
+	integrityMaxSeq uint64 // last record sequence still covered by the unanchored limit
+
 	incidentID     string
 	firstReason    ReasonCode // first incident cause of any severity
 	firstAt        time.Time  // detection time of the first incident

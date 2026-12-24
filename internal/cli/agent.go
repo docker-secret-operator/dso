@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/docker-secret-operator/dso/internal/audit"
+	"github.com/docker-secret-operator/dso/internal/audit/integrity"
 	"github.com/docker-secret-operator/dso/internal/auditgate"
 	"io"
 	"os/signal"
@@ -432,6 +433,75 @@ func beginAgentShutdown(stop func()) {
 // verification, durable active lifecycle, workers, exactly one ready recorder, operational mode. It runs before
 // any interface is registered. cfg carries the dependency-injection seams used by tests.
 func startAuditFoundation(logger *zap.Logger, cfg auditgate.Config) (*auditgate.Controller, func(), error) {
+	gate, teardown, err := openAuditFoundation(logger, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	// The one place the agent and every offline protected command get their writer. An activated ledger is
+	// restricted from the moment it is opened; only this lifts it, after checking the external evidence.
+	return gate, attachIntegrity(logger, gate.Sink(), cfg.LedgerPath, teardown), nil
+}
+
+// integrityRetryMin is the first delay before a failed attach is tried again.
+var integrityRetryMin = time.Second
+
+// attachIntegrity starts the integrity runtime for an activated ledger and returns a teardown that stops it
+// before the writer closes. A failure leaves the writer restricted while it is retried in the background;
+// there is no fallback.
+func attachIntegrity(logger *zap.Logger, sink *audit.DurableSink, path string, teardown func()) func() {
+	if sink == nil || !sink.IntegrityActivated() {
+		return teardown
+	}
+	var last integrity.Status
+	report := func(status integrity.Status, serr error) {
+		if status == last {
+			return
+		}
+		last = status
+		if status == integrity.Healthy {
+			logger.Info("Audit integrity: external evidence is current")
+			return
+		}
+		logger.Warn("Audit integrity is not healthy", zap.String("status", string(status)), zap.Error(serr))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	rt, err := integrity.Attach(ctx, sink, path, report)
+	done := make(chan struct{})
+	if err != nil {
+		logger.Error("Audit integrity enforcement is activated but could not be established; protected operations are refused until a retry succeeds", zap.Error(err))
+		go func() {
+			defer close(done)
+			for delay := integrityRetryMin; ; delay = min(2*delay, 30*time.Second) {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(delay):
+				}
+				if rt, err = integrity.Attach(ctx, sink, path, report); err == nil {
+					logger.Info("Audit integrity enforcement established after retry")
+					return
+				}
+				logger.Debug("Audit integrity is still not established", zap.Error(err))
+			}
+		}()
+	} else {
+		close(done)
+	}
+	return func() {
+		cancel()
+		<-done // rt is written by the retry goroutine
+		if rt != nil {
+			closeCtx, closeCancel := context.WithTimeout(context.Background(), auditShutdownTimeout)
+			defer closeCancel()
+			rt.Close(closeCtx)
+		}
+		teardown()
+	}
+}
+
+// openAuditFoundation is startAuditFoundation without the integrity runtime. Only the integrity
+// administration commands use it directly, so that two publishers never run on one ledger.
+func openAuditFoundation(logger *zap.Logger, cfg auditgate.Config) (*auditgate.Controller, func(), error) {
 	path := cfg.LedgerPath
 	gate, err := auditgate.New(cfg)
 	if err != nil {

@@ -215,6 +215,7 @@ success is a no-op.`,
 
 	parent.AddCommand(newAuditStatusCmds()...)
 	parent.AddCommand(newAuditStateCmds(defaultAuditStateDeps())...)
+	parent.AddCommand(newAuditIntegrityCmd())
 	return parent
 }
 
