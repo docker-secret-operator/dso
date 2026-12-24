@@ -693,7 +693,7 @@ func (d *displacer) prepare(dbPath, candidatePath string) (*Replacement, error) 
 	}
 	tmp := fmt.Sprintf("%s.restoring-%s", dbPath, hex.EncodeToString(rnd[:]))
 
-	src, err := os.Open(candidatePath) // #nosec G304 -- the staged candidate: opened read-only and never written to
+	src, err := securefs.OpenPrivateFile(candidatePath) // the same checks as validation: no link, owned, private
 	if err != nil {
 		return nil, fmt.Errorf("opening restore candidate: %w", err)
 	}
@@ -1555,4 +1555,10 @@ func (d *displacer) removeAside(aside string) []string {
 		return []string{fmt.Sprintf("the empty aside directory %s could not be removed and is still there: %v", aside, err)}
 	}
 	return nil
+}
+
+// WithSyncDirForTesting replaces the directory sync, so that other packages can
+// inject its failure.
+func WithSyncDirForTesting(f func(dir string) error) DisplaceOption {
+	return func(d *displacer) { d.syncDir = f }
 }

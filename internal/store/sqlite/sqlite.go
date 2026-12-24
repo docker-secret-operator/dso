@@ -148,10 +148,47 @@ func openStore(ctx context.Context, path string, opts Options) (*Store, error) {
 			return nil, fmt.Errorf("loading migrations: %w", err)
 		}
 	}
-	if opts.NoMigrate || opts.KeepSchema {
-		if _, err := os.Lstat(path); err != nil {
-			return nil, fmt.Errorf("opening database %s: %w", path, err)
+	mustExist := func() error {
+		if !opts.NoMigrate && !opts.KeepSchema {
+			return nil
 		}
+		if _, err := os.Lstat(path); err != nil {
+			return fmt.Errorf("opening database %s: %w", path, err)
+		}
+		return nil
+	}
+	// Checked before anything is created, and again under the lock.
+	if err := mustExist(); err != nil {
+		return nil, err
+	}
+	if err := ensureDatabaseDir(path); err != nil {
+		return nil, err
+	}
+	// The lock comes before the file is created or examined: Restore moves the
+	// database aside while it holds it exclusively.
+	var lock *centralLock
+	if !opts.skipCentralLock {
+		// absPathForLock (not plain absPath): the lock's identity must
+		// follow symlinks, so two different symlinked routes to the same
+		// real database take the same lock, not two independent ones that
+		// never coordinate with each other at all.
+		lockPath, err := absPathForLock(path)
+		if err != nil {
+			return nil, err
+		}
+		lock, err = acquireCentralLock(lockPath, opts.LockMode, opts.LockTimeout)
+		if err != nil {
+			return nil, err
+		}
+	}
+	opened := false
+	defer func() {
+		if !opened {
+			_ = lock.Close()
+		}
+	}()
+	if err := mustExist(); err != nil {
+		return nil, err
 	}
 	if err := prepareFile(path); err != nil {
 		return nil, err
@@ -172,22 +209,6 @@ func openStore(ctx context.Context, path string, opts Options) (*Store, error) {
 		return nil, fmt.Errorf("resolving database path %s: %w", path, err)
 	}
 
-	var lock *centralLock
-	if !opts.skipCentralLock {
-		// absPathForLock (not plain absPath): the lock's identity must
-		// follow symlinks, so two different symlinked routes to the same
-		// real database take the same lock, not two independent ones that
-		// never coordinate with each other at all.
-		lockPath, err := absPathForLock(path)
-		if err != nil {
-			return nil, err
-		}
-		lock, err = acquireCentralLock(lockPath, opts.LockMode, opts.LockTimeout)
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	q := url.Values{}
 	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", opts.BusyTimeout.Milliseconds()))
 	q.Add("_pragma", "foreign_keys(1)")
@@ -198,7 +219,6 @@ func openStore(ctx context.Context, path string, opts Options) (*Store, error) {
 
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
-		_ = lock.Close()
 		return nil, fmt.Errorf("opening database %s: %w", path, err)
 	}
 	db.SetMaxOpenConns(8)
@@ -209,13 +229,11 @@ func openStore(ctx context.Context, path string, opts Options) (*Store, error) {
 	}
 	if err != nil {
 		_ = db.Close()
-		_ = lock.Close()
 		return nil, fmt.Errorf("opening database %s: %w", path, err)
 	}
 	var mode string
 	if err := db.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode); err != nil || !strings.EqualFold(mode, "wal") {
 		_ = db.Close()
-		_ = lock.Close()
 		return nil, fmt.Errorf("database %s: WAL mode could not be enabled (journal_mode=%q, err=%v)", path, mode, err)
 	}
 	apply := s.migrate
@@ -227,9 +245,9 @@ func openStore(ctx context.Context, path string, opts Options) (*Store, error) {
 	}
 	if err := apply(ctx, path, migs); err != nil {
 		_ = db.Close()
-		_ = lock.Close()
 		return nil, err
 	}
+	opened = true
 	return s, nil
 }
 
@@ -275,12 +293,19 @@ func escapePath(p string) string {
 	return r.Replace(p)
 }
 
-func prepareFile(path string) error {
+func ensureDatabaseDir(path string) error {
 	// The directory chain must not let another account replace the database or
 	// pre-create its -wal/-shm companions (see package securefs). Missing
 	// directories are created 0700; existing ones are checked, never re-moded.
 	if err := securefs.EnsureDir(filepath.Dir(path)); err != nil {
 		return fmt.Errorf("database directory is not safe: %w", err)
+	}
+	return nil
+}
+
+func prepareFile(path string) error {
+	if err := ensureDatabaseDir(path); err != nil {
+		return err
 	}
 	// Create exclusively (never follow a planted link); if it already exists it
 	// must pass the same private-file rules as a key file.

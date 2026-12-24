@@ -23,7 +23,6 @@ package centralsvc
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -37,7 +36,6 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/docker-secret-operator/dso/internal/crypto"
-	"github.com/docker-secret-operator/dso/internal/securefs"
 	"github.com/docker-secret-operator/dso/internal/store"
 	"github.com/docker-secret-operator/dso/internal/store/sqlite"
 )
@@ -273,7 +271,7 @@ type RestoreOptions struct {
 	testBeforeRename func()
 
 	// testReplaceDatabaseFile, testReopen and testAppendRestoreEvent, when
-	// non-nil, replace the real replaceDatabaseFile/sqlite.Open/
+	// non-nil, replace the real replacement/sqlite.Open/
 	// AppendAuditEvent calls for this one Restore call. Unexported: a
 	// caller outside this package cannot set them. This is the same
 	// dependency-injection test-seam pattern internal/cli/central.go
@@ -337,17 +335,14 @@ type RestoreResult struct {
 //  2. If DryRun, return here: no safety snapshot, no replacement, no event.
 //  3. If Confirm is set, call it with the validated candidate info; a false
 //     return aborts with ErrRestoreNotConfirmed, active database untouched.
-//  4. If an active database exists at DBPath, open it and take a mandatory,
-//     independently verified safety snapshot (Store.SafetySnapshot) before
-//     anything else -- this is the recovery path if any later step fails.
-//  5. Verify, not merely attempt, a full WAL checkpoint (Store.
-//     CheckpointTruncate) -- aborting here, with the active database still
-//     untouched, if it cannot complete -- then close the active database.
-//  6. Replace the active database file with the candidate's content,
-//     without ever modifying or deleting the candidate itself. The
-//     PREVIOUS database's -wal/-shm companions are removed before this
-//     step (not after), which step 5's verified checkpoint is what makes
-//     safe: see replaceDatabaseFile.
+//  4. Under an exclusive central lock, classify the active database and plan
+//     (planRestore): untrusted ones are raw-preserved and replaced without
+//     being opened, after ConfirmAfterPreservation where the plan requires it.
+//  5. A trusted one is opened without migrating it, safety-snapshotted
+//     (Store.SafetySnapshot), checkpoint-verified and closed.
+//  6. Move the original files aside and install a copy of the candidate; the
+//     candidate is never modified, and no original is deleted (see
+//     sqlite/displace.go).
 //  7. Reopen the restored file through the normal sqlite.Open path (the same
 //     validation and, if needed, forward migration every other database
 //     open already goes through).
@@ -363,14 +358,9 @@ type RestoreResult struct {
 // performed in step 1, and the approved design is explicit that it cannot
 // detect whole-database rollback (see the design document §7).
 //
-// Concurrency limitation (not mitigated by code): there is no cross-process
-// lock. The verified checkpoint in step 5 only proves no conflicting
-// connection blocked it at that instant; another process that has the
-// database open could still commit between that checkpoint and the removal of
-// the -wal/-shm companions in step 6, and that commit would be lost (and
-// removing a live -shm out from under a process is unsafe). Run restore only
-// while no other process (e.g. a running `dso` server) has the database open.
-// Same-UID file permissions do not provide locking.
+// Concurrency: the exclusive central lock excludes other dso central processes,
+// not a process that opens the database file directly; run restore only while
+// nothing else has it open.
 //
 // Restore does not implement an external rollback anchor, does not decrypt
 // any secret value, and has no caller-specific authorization: anyone able to
@@ -443,14 +433,17 @@ func Restore(ctx context.Context, opts RestoreOptions) (RestoreResult, error) {
 	// exclusive central lock on absDB above, and only the RestoreLock value
 	// itself (never a field on Options) can open without taking a fresh,
 	// self-conflicting one.
-	openFn := func(ctx context.Context, path string) (*sqlite.Store, error) {
-		return restoreLock.Open(ctx, path, sqlite.Options{})
+	reopenFn := func(ctx context.Context, path string) (*sqlite.Store, error) {
+		return restoreLock.Open(ctx, path, sqlite.Options{}) // the restored database is migrated if older
 	}
-	reopenFn := openFn // the restored database, after replacement
 	if opts.testReopen != nil {
 		reopenFn = opts.testReopen
 	}
-	openOriginalFn := openFn // the original active database
+	// The original is never migrated: only `central migrate` does that (OD-D50).
+	openOriginal := func(ctx context.Context, path string) (*sqlite.Store, error) {
+		return restoreLock.Open(ctx, path, sqlite.Options{KeepSchema: true})
+	}
+	openOriginalFn := openOriginal // reopening it to record a failed replacement
 	if opts.testReopenOriginal != nil {
 		openOriginalFn = opts.testReopenOriginal
 	}
@@ -606,7 +599,7 @@ func Restore(ctx context.Context, opts RestoreOptions) (RestoreResult, error) {
 	var durabilityErr error
 	if plan.Flow == RestoreFlowSnapshot {
 		stage(stageOpenOriginal)
-		active, err := openFn(ctx, absDB)
+		active, err := openOriginal(ctx, absDB)
 		if err != nil {
 			return result, fmt.Errorf("opening active database for safety snapshot: %w", err)
 		}
@@ -632,13 +625,13 @@ func Restore(ctx context.Context, opts RestoreOptions) (RestoreResult, error) {
 			// durability is unconfirmed. Carry on -- aborting a restore
 			// over an otherwise-successful safety snapshot would be worse
 			// than reporting the warning at the end, the same tolerance
-			// replaceFn's own unconfirmedDurabilityError gets below.
+			// an unconfirmed install gets below.
 			durabilityErr = errors.Join(durabilityErr, snapDirSyncErr)
 		}
 		// Verified checkpoint, not Close's own best-effort one (whose error
 		// is intentionally discarded there -- see CheckpointTruncate's doc
-		// comment): replaceDatabaseFile below removes the active database's
-		// -wal/-shm companions BEFORE it is replaced, which is only safe to
+		// comment): the replacement moves the active database's
+		// files aside, which is only safe to
 		// do once we have confirmed, not merely hoped, that no frame in
 		// those files is still the only copy of a committed write. If the
 		// checkpoint cannot complete, abort here -- before anything about
@@ -714,7 +707,6 @@ func Restore(ctx context.Context, opts RestoreOptions) (RestoreResult, error) {
 	if repErr != nil {
 		var ide *sqlite.InstallDurabilityError
 		var ice *sqlite.InstalledFileChangedError
-		var ue *unconfirmedDurabilityError
 		var de *sqlite.DisplacementError
 		switch {
 		case errors.As(repErr, &ice):
@@ -732,8 +724,6 @@ func Restore(ctx context.Context, opts RestoreOptions) (RestoreResult, error) {
 			// rename crash-durable failed. Carry on (reopen, audit) and report it at
 			// the end.
 			durabilityErr = errors.Join(durabilityErr, ide)
-		case errors.As(repErr, &ue):
-			durabilityErr = errors.Join(durabilityErr, ue)
 		default:
 			if errors.As(repErr, &de) {
 				result.DisplacedDir, result.DisplacedFiles = de.Dir, de.Retained
@@ -837,149 +827,6 @@ func installedKindWording(k sqlite.InstalledFileKind) (observed, conclusion stri
 	}
 	return "the installed file could not be verified", "it has not been confirmed whether the active database is the restored content"
 }
-
-// LEGACY: Restore no longer replaces the database with replaceDatabaseFile or
-// replaceDatabaseFileOpts. It uses the displacement in sqlite/displace.go
-// (PrepareReplacement, BaselineAfterClose, ReplaceActiveDatabase), which moves the
-// original files aside and deletes nothing. These two functions DELETE the old
-// companions and rename over the main file; they are retained only because the
-// existing journal-gate tests exercise them directly, and must not be called from
-// production code. Retiring them is a separate decision.
-//
-// replaceDatabaseFile is replaceDatabaseFileOpts for a caller that has not
-// established that a non-empty rollback journal is preserved: it removes an
-// absent or empty -journal and refuses to touch a non-empty one.
-func replaceDatabaseFile(dbPath, candidatePath string) error {
-	return replaceDatabaseFileOpts(dbPath, candidatePath, false, nil)
-}
-
-// replaceDatabaseFileOpts copies candidatePath's content into a new temporary
-// file beside dbPath, fsyncs it, and atomically renames it onto dbPath
-// (os.Rename replaces an existing destination atomically on the same
-// filesystem -- there is never a window with no file at dbPath at all).
-// candidatePath (Restore passes the validated staged snapshot, never the
-// original candidate) is only ever opened read-only: it is never modified or
-// deleted.
-//
-// dbPath's directory is checked with the same internal/securefs directory-
-// chain/symlink discipline the database and key files already use,
-// regardless of whether an active database previously existed there --
-// Restore's caller only re-verifies this incidentally (via sqlite.Open) when
-// a prior active database existed; the no-prior-database path has nothing
-// else to check it, so this function checks it itself rather than relying
-// on that incidental coverage.
-//
-// Any -wal, -shm and -journal companion of the PREVIOUS database at dbPath is
-// removed BEFORE the rename, not after: by the time this function runs, the
-// caller has either confirmed with a verified checkpoint (Store.
-// CheckpointTruncate, not Store.Close's own best-effort one) that no frame in
-// those files is the only copy of a committed write, or holds a verified raw
-// preservation of them, so removing them first is not a data-loss risk, and it
-// eliminates the alternative window entirely -- there is no ordering under
-// which the NEW main file content and the OLD database's companions can ever
-// coexist on disk at the same time, because the old ones are already gone
-// before the new main file exists at dbPath at all.
-//
-// The -journal needs particular care. A rollback journal left beside the new
-// main file would be applied to it by SQLite the next time it is opened, which
-// silently reverts the restored contents while integrity_check still says ok.
-// So the journal is removed with the other companions, and a failure to remove
-// any companion is an error here (before the rename), not something the rename
-// can hide. A NON-EMPTY journal is removed only when allowNonEmptyJournal is
-// true, which the caller may set only after it has verified that the journal is
-// held by a completed preservation; otherwise nothing at all is removed or
-// replaced and the error matches ErrRestoreJournalNotPreserved.
-// beforeRename, if non-nil, runs after the companions are gone and before the
-// rename (a test seam).
-func replaceDatabaseFileOpts(dbPath, candidatePath string, allowNonEmptyJournal bool, beforeRename func()) error {
-	dir := filepath.Dir(dbPath)
-	if err := securefs.EnsureDir(dir); err != nil {
-		return fmt.Errorf("active database directory is not safe: %w", err)
-	}
-
-	// Decide about the journal before anything is removed.
-	if fi, err := os.Lstat(dbPath + "-journal"); err == nil {
-		if !fi.Mode().IsRegular() {
-			return fmt.Errorf("%s-journal is not a regular file; refusing to replace the database", dbPath)
-		}
-		if fi.Size() > 0 && !allowNonEmptyJournal {
-			return fmt.Errorf("%w: refusing to remove the non-empty %s-journal", ErrRestoreJournalNotPreserved, dbPath)
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("examining %s-journal: %w", dbPath, err)
-	}
-
-	for _, sfx := range []string{"-wal", "-shm", "-journal"} {
-		if err := os.Remove(dbPath + sfx); err != nil && !errors.Is(err, os.ErrNotExist) {
-			// A surviving companion beside the new main file is the hazard this
-			// ordering exists to prevent, so a failed removal stops the replacement.
-			return fmt.Errorf("removing %s%s before replacement: %w", dbPath, sfx, err)
-		}
-	}
-	if beforeRename != nil {
-		beforeRename()
-	}
-
-	var rnd [4]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
-		return err
-	}
-	tmp := fmt.Sprintf("%s.restoring-%s", dbPath, hex.EncodeToString(rnd[:]))
-
-	src, err := securefs.OpenPrivateFile(candidatePath) // the same checks as validation: no link, owned, private
-	if err != nil {
-		return fmt.Errorf("opening restore candidate: %w", err)
-	}
-	defer func() { _ = src.Close() }()
-
-	dst, err := securefs.CreateExclusive(tmp, 0o600)
-	if err != nil {
-		return fmt.Errorf("creating temporary restore file: %w", err)
-	}
-	if _, err := io.Copy(dst, src); err != nil {
-		_ = dst.Close()
-		_ = os.Remove(tmp)
-		return fmt.Errorf("copying restore candidate: %w", err)
-	}
-	if err := dst.Sync(); err != nil {
-		_ = dst.Close()
-		_ = os.Remove(tmp)
-		return fmt.Errorf("syncing restored database: %w", err)
-	}
-	if err := dst.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("closing restored database: %w", err)
-	}
-	if err := restoreRename(tmp, dbPath); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("activating restored database: %w", err)
-	}
-	if err := restoreSyncDir(dir); err != nil {
-		return &unconfirmedDurabilityError{fmt.Errorf("syncing directory %s after rename: %w", dir, err)}
-	}
-	return nil
-}
-
-// restoreRename and restoreSyncDir are variables so tests can inject failures.
-var (
-	restoreRename  = os.Rename
-	restoreSyncDir = func(dir string) error {
-		d, err := os.Open(dir) // #nosec G304 -- directory of the database file being replaced, already checked safe
-		if err != nil {
-			return err
-		}
-		defer func() { _ = d.Close() }()
-		return d.Sync()
-	}
-)
-
-// unconfirmedDurabilityError is returned by replaceDatabaseFile only AFTER the
-// rename has activated the new database: the replacement is in place and
-// usable, but the directory fsync that makes the rename crash-durable failed.
-type unconfirmedDurabilityError struct{ err error }
-
-func (e *unconfirmedDurabilityError) Error() string { return e.err.Error() }
-func (e *unconfirmedDurabilityError) Unwrap() error { return e.err }
 
 // ---- Phase 3b helpers ----------------------------------------------------------------------------------
 

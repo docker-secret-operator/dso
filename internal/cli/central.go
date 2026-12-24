@@ -1145,8 +1145,12 @@ responsibility.`,
 				return err
 			}
 			defer func() { _ = st.Close() }()
-			path, err := st.Backup(cmd.Context(), out)
-			if err != nil {
+			path, err := centralBackup(cmd.Context(), st, out)
+			var syncErr *sqlite.BackupDirectorySyncError
+			if errors.As(err, &syncErr) {
+				// The backup is written and verified; only its directory entry's durability is unconfirmed.
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: %v\n", syncErr)
+			} else if err != nil {
 				return err
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Backup written to %s\n", path)
@@ -1274,6 +1278,13 @@ func printCandidateInfo(cmd *cobra.Command, candidatePath string, info sqlite.Ca
 	}
 }
 
+type centralBackupFunc func(context.Context, *sqlite.Store, string) (string, error)
+
+// centralBackup is a variable so tests can inject a directory-sync warning.
+var centralBackup centralBackupFunc = func(ctx context.Context, st *sqlite.Store, out string) (string, error) {
+	return st.Backup(ctx, out)
+}
+
 // centralRestoreCmd adds `dso central restore` (Phase 2 Step 5.4, approved
 // design/decision-resolution).
 //
@@ -1344,6 +1355,8 @@ restore event, or taking the exclusive lock.`,
 			}
 			stopCleanup := sqlite.InstallStagingSignalCleanup()
 			defer stopCleanup()
+			// One buffered reader for both prompts: a second one would lose piped input.
+			in := bufio.NewReader(cmd.InOrStdin())
 			result, err := centralsvc.Restore(cmd.Context(), centralsvc.RestoreOptions{
 				CandidatePath: from,
 				DBPath:        f.db,
@@ -1359,18 +1372,27 @@ restore event, or taking the exclusive lock.`,
 					if force {
 						return true
 					}
-					return promptApprovalIO(cmd.InOrStdin(), cmd.OutOrStdout(), fmt.Sprintf(
+					return promptApprovalIO(in, cmd.OutOrStdout(), fmt.Sprintf(
 						"This will replace the active database at %s. A safety snapshot will be kept. "+
 							"Restore is offline and holds an exclusive lock for its duration, so a concurrent "+
 							"'dso central' command will fail rather than race it -- stop every other process "+
 							"using this database anyway, since a tool outside dso is not covered by that lock "+
 							"and its writes can still be lost. Continue?", f.db))
 				},
+				// Never answered by --force: the core requires an explicit second yes.
+				ConfirmAfterPreservation: func(plan centralsvc.RestorePlan, p centralsvc.PreservationInfo) bool {
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "The active database cannot be trusted and will be replaced without being opened:\n  - %s\nRaw preservation: %s\n",
+						strings.Join(plan.PreserveReasons, "\n  - "), p.Dir)
+					return promptApprovalIO(in, cmd.OutOrStdout(), "Replace it? (--force does not answer this prompt)")
+				},
 			})
 			if errors.Is(err, centralsvc.ErrRestoreNotConfirmed) {
 				cancelled = true
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Restore cancelled.")
 				return nil
+			}
+			if errors.Is(err, centralsvc.ErrRestoreSecondConfirmationDeclined) {
+				cancelled = true
 			}
 			if err != nil {
 				return err
@@ -1380,7 +1402,16 @@ restore event, or taking the exclusive lock.`,
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Dry run: candidate passed validation. The active database was not modified.")
 				return nil
 			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Restore complete. Safety snapshot: %s\n", result.SafetySnapshot)
+			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Restore complete.")
+			for _, kept := range []struct{ label, path string }{
+				{"Safety snapshot", result.SafetySnapshot},
+				{"Raw preservation", result.RawPreservation},
+				{"Original files moved to", result.DisplacedDir},
+			} {
+				if kept.path != "" {
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", kept.label, kept.path)
+				}
+			}
 			if result.RestoreEventID != "" {
 				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Restore audit event: %s\n", result.RestoreEventID)
 			}
@@ -1390,7 +1421,7 @@ restore event, or taking the exclusive lock.`,
 	cmd.Flags().StringVar(&from, "from", "", "path to the backup to restore from (required)")
 	cmd.Flags().BoolVar(&replaceUnrelated, "replace-unrelated", false, "allow replacing an active database that is bound to a different root key")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "validate the candidate and report the result without modifying the active database")
-	cmd.Flags().BoolVar(&force, "force", false, "skip the interactive confirmation prompt (non-interactive restore)")
+	cmd.Flags().BoolVar(&force, "force", false, "skip the first confirmation prompt (the second one, asked for an untrusted active database, is never skipped)")
 	body := cmd.RunE
 	cmd.RunE = func(c *cobra.Command, args []string) error {
 		cancelled = false

@@ -609,7 +609,7 @@ func TestRestore_AuditEventAppendFailureAfterActivation_StillSucceeds(t *testing
 }
 
 // TestRestore_ReplacementFailureBeforeActivation_LeavesActiveDatabaseUsable
-// is a regression test for audit finding F6: it forces replaceDatabaseFile
+// is a regression test for audit finding F6: it forces the replacement
 // to fail via the testReplaceDatabaseFile seam (rather than relying on
 // OS-level permission behavior, which differs as root or in some CI
 // sandboxes) and asserts the active database is never touched, the
@@ -648,7 +648,7 @@ func TestRestore_ReplacementFailureBeforeActivation_LeavesActiveDatabaseUsable(t
 	// Note: the active database's PHYSICAL bytes legitimately change here
 	// (the mandatory pre-replacement WAL checkpoint folds pending frames
 	// into the main file), so this asserts logical, not byte-for-byte,
-	// preservation -- replaceDatabaseFile was never called with real
+	// preservation -- the replacement step was never called with real
 	// effect (it's mocked), so the file itself was never replaced.
 	candAfter, err := os.ReadFile(cand)
 	if err != nil {
@@ -683,7 +683,7 @@ func TestRestore_ReplacementFailureBeforeActivation_LeavesActiveDatabaseUsable(t
 // TestRestore_ReopenFailureAfterReplacement_DoesNotPromiseAutomaticRecovery
 // is a regression test for audit finding F6's second scenario: replacement
 // succeeds but reopening the newly-replaced file fails. This uses the
-// testReopen seam (the real replaceDatabaseFile runs, genuinely replacing
+// testReopen seam (the real the replacement step runs, genuinely replacing
 // the file) to force that specific failure, and asserts the error names the
 // recovery snapshot but does NOT claim the active database was
 // automatically recovered -- because the code does not perform automatic
@@ -718,7 +718,7 @@ func TestRestore_ReopenFailureAfterReplacement_DoesNotPromiseAutomaticRecovery(t
 		t.Fatal("must not report a RestoreEventID when reopen failed")
 	}
 
-	// The file at dbPath really was replaced (the real replaceDatabaseFile
+	// The file at dbPath really was replaced (the real the replacement step
 	// ran, unmocked) -- this test's job is only to verify the reopen
 	// failure's reporting, not to pretend replacement itself didn't happen.
 	candBytes, err := os.ReadFile(cand)
@@ -968,7 +968,7 @@ func TestRestore_InvalidCandidateCleansStaging(t *testing.T) {
 // TestRestore_IncompleteCheckpointAbortsBeforeSidecarsOrMainFileTouched proves
 // the ordering F1 depends on: when the verified checkpoint cannot complete
 // (a reader pins an older snapshot while newer frames exist), Restore aborts
-// BEFORE replaceDatabaseFile runs, so the active database's -wal/-shm
+// BEFORE the replacement step runs, so the active database's -wal/-shm
 // companions are still present and its content is intact.
 func TestRestore_IncompleteCheckpointAbortsBeforeSidecarsOrMainFileTouched(t *testing.T) {
 	e := setup(t)

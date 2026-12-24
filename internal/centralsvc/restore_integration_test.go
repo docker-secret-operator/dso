@@ -1322,66 +1322,6 @@ func TestRestoreIntegration_JournalGate(t *testing.T) {
 			t.Fatal("the late journal was deleted")
 		}
 	})
-	t.Run("replaceDatabaseFile itself refuses a non-empty journal unless told it is preserved", func(t *testing.T) {
-		t.Parallel()
-		dir := securefstest.TempDir(t)
-		db := filepath.Join(dir, "c.db")
-		cand2 := filepath.Join(dir, "new.db")
-		for p, c := range map[string]string{db: "old", cand2: "new", db + "-wal": "wal", db + "-shm": "shm", db + "-journal": "journal bytes"} {
-			if err := os.WriteFile(p, []byte(c), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := replaceDatabaseFile(db, cand2); !errors.Is(err, ErrRestoreJournalNotPreserved) {
-			t.Fatalf("got %v", err)
-		}
-		// Nothing was removed or replaced.
-		for p, c := range map[string]string{db: "old", db + "-wal": "wal", db + "-shm": "shm", db + "-journal": "journal bytes"} {
-			if b, _ := os.ReadFile(p); string(b) != c {
-				t.Fatalf("%s changed", p)
-			}
-		}
-		if err := replaceDatabaseFileOpts(db, cand2, true, nil); err != nil {
-			t.Fatal(err)
-		}
-		if b, _ := os.ReadFile(db); string(b) != "new" {
-			t.Fatal("not replaced")
-		}
-		for _, sfx := range []string{"-wal", "-shm", "-journal"} {
-			if _, err := os.Lstat(db + sfx); !os.IsNotExist(err) {
-				t.Fatalf("%s should be gone (%v)", sfx, err)
-			}
-		}
-	})
-	t.Run("replaceDatabaseFile removes an empty or absent journal and refuses a non-regular one", func(t *testing.T) {
-		t.Parallel()
-		dir := securefstest.TempDir(t)
-		db := filepath.Join(dir, "c.db")
-		cand2 := filepath.Join(dir, "new.db")
-		if err := os.WriteFile(cand2, []byte("new"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(db+"-journal", nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := replaceDatabaseFile(db, cand2); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := os.Lstat(db + "-journal"); !os.IsNotExist(err) {
-			t.Fatal("the empty journal should be gone")
-		}
-		if err := os.Mkdir(db+"-journal", 0o700); err != nil {
-			t.Fatal(err)
-		}
-		before, _ := os.ReadFile(db)
-		if err := replaceDatabaseFileOpts(db, cand2, true, nil); err == nil {
-			t.Fatal("a journal that is a directory must be refused")
-		}
-		after, _ := os.ReadFile(db)
-		if !bytes.Equal(before, after) {
-			t.Fatal("the database changed")
-		}
-	})
 }
 
 func TestRestoreIntegration_NoOpenFlows_NeverOpenTheOriginal(t *testing.T) {

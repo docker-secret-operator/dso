@@ -6,8 +6,8 @@ package sqlite
 // Every sqlite.Open call -- and Restore's own exclusive critical section --
 // takes an advisory flock(2) on a STABLE SIDECAR file (<dbPath>.central.lock),
 // never the database file or its inode. A sidecar, not the db file itself,
-// is deliberate: Restore's replaceDatabaseFile atomically renames a NEW
-// inode onto dbPath, so a lock tied to the database file's inode would be
+// is deliberate: Restore installs a NEW
+// inode at dbPath, so a lock tied to the database file's inode would be
 // left on the OLD, about-to-be-discarded inode the moment the rename
 // happens. The sidecar path never changes across a restore, so the lock's
 // identity is "whoever is coordinating access to THIS PATH right now",

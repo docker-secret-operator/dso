@@ -66,9 +66,9 @@ Each event's `event_hash` is `SHA-256(prev_hash || canonical(event fields))`.
 `sqlite.VerifyAuditChain(events)` (exported from `internal/store/sqlite`)
 recomputes every hash and checks every link; it returns a non-nil error at
 the first row whose hash doesn't match its own fields or whose `prev_hash`
-doesn't match the previous row's `event_hash`. **No CLI verification
-subcommand was implemented in this milestone** — the approved design did not
-require one, and adding one was out of this task's scope.
+doesn't match the previous row's `event_hash`. `dso central audit verify` runs
+this check on a staged copy of the database, read-only (see
+`docs/central-store-m1.md`).
 
 ## What a failed audit write means for the triggering operation
 
@@ -79,10 +79,9 @@ require one, and adding one was out of this task's scope.
   operation fails as a whole, and a separate, best-effort failure event is
   then recorded outside that (now-rolled-back) transaction.
 - For `secret get --reveal` (a read): there is no business mutation to roll
-  back. The secret value is returned to the caller **regardless of whether
-  the audit write for that read succeeds or fails** (availability-first, as
-  approved in Gate 6). A failed audit write for a reveal is logged at error
-  level and nothing else — the caller still gets their value.
+  back. The success event is written **before** the value is returned; if it
+  cannot be written, the value is **withheld** and the command fails. A failed
+  write of a *failure* event is only logged.
 
 ## Log-only reporting is not durable evidence
 
@@ -129,8 +128,8 @@ when it is proposed.
   chain only (Gate 3, approved).
 - **No persistent audit-health status or sentinel file** — failures are
   log-only (Gate 6, approved).
-- **No restore-event semantics** — there is no restore command yet in this
-  milestone to attach one to (Gate 7, deferred to Step 5.4).
+- **Restore events** are added by `dso central restore` (Step 5.4; see
+  `docs/central-store-backup-restore.md`).
 - **No audit-history-specific authorization** beyond today's existing
   OS-level file-permission boundary — deferred to the Step 5.2
   authorization-matrix extension, when Option B (a local Unix-domain socket)

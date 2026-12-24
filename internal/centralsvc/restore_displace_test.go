@@ -19,8 +19,7 @@ import (
 	"github.com/docker-secret-operator/dso/internal/store/sqlite"
 )
 
-// replaceWithDisplacement is the displacement-based counterpart of the legacy
-// replaceDatabaseFile, for tests of the replacement on its own: it prepares the
+// replaceWithDisplacement is for tests of the replacement on its own: it prepares the
 // replacement, takes the baseline of the existing database, and replaces it.
 func replaceWithDisplacement(lock *sqlite.RestoreLock, dbPath, candidatePath string) error {
 	repl, err := lock.PrepareReplacement(dbPath, candidatePath)
@@ -74,7 +73,7 @@ func TestRestoreDisplace_NoOpenFlow_ReportsEveryRetainedOriginal(t *testing.T) {
 func TestRestoreDisplace_SnapshotFlow_BaselineIsTakenAfterTheSnapshotAndClose(t *testing.T) {
 	t.Parallel()
 	cand, kp, _ := riCandidate(t)
-	db := riOlderSchema(t) // opening it migrates it, so SQLite changes the file
+	db := icCrash(t, "bind-kill") // checkpointing its -wal changes the main file
 	var preOpen, postClose string
 	r := riDo(t, db, cand, kp, func(o *RestoreOptions, _ *riRun) {
 		real := o.testHook
@@ -95,7 +94,7 @@ func TestRestoreDisplace_SnapshotFlow_BaselineIsTakenAfterTheSnapshotAndClose(t 
 		t.Fatalf("the hooks did not run: stages %v", r.stages)
 	}
 	if preOpen == postClose {
-		t.Fatalf("the fixture cannot show the difference: opening the older schema left the main file unchanged")
+		t.Fatalf("the fixture cannot show the difference: opening and checkpointing left the main file unchanged")
 	}
 	var retained string
 	for _, f := range r.res.DisplacedFiles {

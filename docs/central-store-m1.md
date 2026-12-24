@@ -264,8 +264,8 @@ key**. Event types: `init`, `project_create`, `environment_create`,
   The mandatory pre-restore safety snapshot is a plain backup and emits no
   `backup` event of its own. `sync_warning` means the backup file is valid but
   fsyncing its directory was not confirmed; the audit record says `success`
-  while the `backup` command still returns that warning as an error (existing
-  CLI behavior, unchanged).
+  and the `backup` command reports the path, prints the warning on standard
+  error and succeeds.
 * **Not audited.** Listings and reads, `audit verify`, dry-run restores
   (success or failure), a **declined restore confirmation** (recording it would
   open and write to the active database, and a refusal, EOF or closed stdin must
@@ -468,7 +468,8 @@ state that a refused command may touch, not as frozen.
   sidecars), validates structure, schema version, the audit chain and the
   root-key binding on that copy, and activates that same copy; it does not prove
   every secret version decrypts. Unless `--dry-run`, it asks for confirmation
-  (`--force` skips the prompt), writes a verified safety snapshot
+  (`--force` skips the prompt, but not the second one asked before replacing
+  a structurally untrusted database), writes a verified safety snapshot
   `<db>.pre-restore-<time>-<random>.bak`, checkpoints the active database,
   replaces it and reopens it. Failure modes (from the code and its tests):
   rejected before any change (active database untouched); replacement failed

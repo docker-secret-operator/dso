@@ -36,7 +36,13 @@ binding) and, unless `--dry-run` is given, replaces the active database with
 it after creating and verifying a mandatory safety snapshot of the active
 database and obtaining explicit confirmation (an interactive `[y/N]` prompt,
 or `--force` to skip it for non-interactive use -- the same convention `dso
-apply --force` already uses). `--dry-run` performs every validation check
+apply --force` already uses). When the active database cannot be trusted (it
+carries the DSO binding but its structure does not match the DSO schema),
+`restore` first preserves its files byte for byte in
+`<db>.pre-restore-raw-*`, then asks a **second** `[y/N]` question before
+replacing it without opening it. `--force` does **not** answer that question;
+a non-interactive run must supply `y` on standard input, and otherwise fails
+with the database unchanged. `--dry-run` performs every validation check
 and reports the result without touching the active database, creating a
 safety snapshot, or recording a restore event.
 
@@ -90,24 +96,24 @@ A candidate that passes validation has been confirmed to be:
 
 ## Restore safety: the mandatory safety snapshot
 
-Before replacing the active database, `restore` takes and independently
-verifies a **safety snapshot of the currently active database**, using the
-exact same mechanism as `backup`. This is the recovery path if any later
-step fails: the active database is checkpointed -- and that checkpoint's
-success is actually verified, not merely attempted -- then closed; any
-`-wal`/`-shm` companion of the *previous* database is removed **before**
-the file is replaced, which the verified checkpoint is what makes safe; the
-file is then replaced (by copying the candidate's bytes into a new
-temporary file and atomically renaming it over the active path -- the
-candidate itself is never modified or deleted); and the restored file is
-reopened through the normal database-open path (which re-validates
-integrity and, if needed, migrates the restored schema forward exactly as
-any other database open does).
+Before replacing a trusted active database, `restore` takes and independently
+verifies a **safety snapshot** of it, using the same mechanism as `backup`,
+without migrating it (only `dso central migrate` migrates an active store). The
+active database is then checkpointed -- and that checkpoint's success is
+verified, not merely attempted -- and closed. The original database and its
+companion files are **moved** to `<db>.replaced-<time>-<random>/`, not removed,
+and a copy of the candidate is installed at the active path (the candidate
+itself is never modified or deleted). The restored file is reopened through the
+normal database-open path, which re-validates integrity and, if the backup is
+older, migrates the restored copy forward.
 
-`restore` never claims success before that reopen has actually succeeded.
-Every error on the way reports the safety snapshot's path, if one was taken,
-so the previous usable database can be recovered by restoring it the same
-way.
+An untrusted, unbound or empty active database is never opened and gets no
+safety snapshot: its recovery copies are the raw preservation and the moved
+originals. `restore` reports each recovery copy that exists. Neither kind is
+deleted automatically.
+
+`restore` never claims success before that reopen has succeeded. Errors on the
+way name the recovery copies that were taken.
 
 ## The restore audit event
 
@@ -134,24 +140,13 @@ remains unimplemented.
 
 ## Concurrency: restore must not run alongside another process using the same database
 
-**This is a separate limitation from the authorization one above -- one does
-not solve the other.** Nothing in `dso central` coordinates access across
-processes: no socket, no lock file, no advisory lock beyond what SQLite
-itself provides for ordinary reads/writes to one open file. `restore`
-replaces the database file at its path with an atomic rename; it does not,
-and cannot, know whether another `dso central` process (or, if ever wired
-in, `dso agent`) still holds that file open. If one does, that other
-process's own file handle keeps pointing at the now-orphaned pre-restore
-file content; any write it makes after the rename is not reflected at the
-active path and would be effectively lost from that path's perspective, and
-its own next read/write may behave unpredictably once the file it has open
-is no longer the one any new process would see. **Do not run `backup` or,
-especially, `restore` while any other process (an interactive `dso central`
-session, a script, a future `dso agent` integration) has the same database
-open.** This is purely an operational/sequencing concern; it is unrelated
-to, and not addressed by, the same-OS-user authorization limitation above
-(which is about *who* may run the command, not about *what else* may be
-running against the same file at the same time).
+`dso central` commands coordinate through an advisory lock file
+(`<db>.central.lock`): `restore` holds it exclusively, so another `dso central`
+command fails as locked instead of racing the replacement. The lock does not
+stop a process that opens the database file directly, or another host. **Stop
+every other user of the database before restoring**; writes made through a file
+handle opened before the replacement end up in the moved originals, not in the
+restored database.
 
 ## What is explicitly not implemented in this milestone
 

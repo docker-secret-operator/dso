@@ -1,8 +1,9 @@
 // Package centralsvc is the service layer of the central store: it composes a
 // store.Store and a crypto.KeyProvider into versioned, envelope-encrypted
 // secrets. It is an in-process API only; M1 exposes no network surface and
-// performs no authorization (that is M2). The actor strings recorded here are
-// attribution metadata for a future audit log, not an access-control decision.
+// authorizes mutations, lifecycle operations and reveals against the DSO audit
+// ledger (authorize.go, OD-D49). The actor strings recorded in the store's own
+// audit table are attribution metadata, not an authenticated identity.
 package centralsvc
 
 import (
@@ -156,7 +157,7 @@ func (s *Service) createProject(ctx context.Context, slug, name string) (store.P
 	}
 	if err := validateSlug("project slug", slug); err != nil {
 		s.appendAuditBestEffort(ctx, store.AuditEvent{
-			EventType: store.AuditProjectCreate, Outcome: store.AuditFailure,
+			EventType: store.AuditProjectCreate, Outcome: store.AuditFailure, ActorLabel: s.actorName(),
 			ReasonCategory: reasonCategory(err), ProjectSlug: slug,
 		})
 		return store.Project{}, err
@@ -192,7 +193,7 @@ func (s *Service) createProject(ctx context.Context, slug, name string) (store.P
 			return err
 		}
 		_, err := tx.AppendAuditEvent(ctx, store.AuditEvent{
-			ID: evID, EventType: store.AuditProjectCreate, Outcome: store.AuditSuccess, ProjectSlug: slug,
+			ID: evID, EventType: store.AuditProjectCreate, Outcome: store.AuditSuccess, ActorLabel: s.actorName(), ProjectSlug: slug,
 		})
 		return err
 	})
@@ -200,7 +201,7 @@ func (s *Service) createProject(ctx context.Context, slug, name string) (store.P
 		// The transaction above rolled back entirely, so there is nothing left
 		// for a failure event to roll back alongside: record it standalone.
 		s.appendAuditBestEffort(ctx, store.AuditEvent{
-			EventType: store.AuditProjectCreate, Outcome: store.AuditFailure,
+			EventType: store.AuditProjectCreate, Outcome: store.AuditFailure, ActorLabel: s.actorName(),
 			ReasonCategory: reasonCategory(txErr), ProjectSlug: slug,
 		})
 		return store.Project{}, txErr
@@ -232,7 +233,7 @@ func (s *Service) createEnvironment(ctx context.Context, projectSlug, slug, name
 	}
 	if err := validateSlug("environment slug", slug); err != nil {
 		s.appendAuditBestEffort(ctx, store.AuditEvent{
-			EventType: store.AuditEnvironmentCreate, Outcome: store.AuditFailure,
+			EventType: store.AuditEnvironmentCreate, Outcome: store.AuditFailure, ActorLabel: s.actorName(),
 			ReasonCategory: reasonCategory(err), ProjectSlug: projectSlug, EnvironmentSlug: slug,
 		})
 		return store.Environment{}, err
@@ -240,7 +241,7 @@ func (s *Service) createEnvironment(ctx context.Context, projectSlug, slug, name
 	p, err := s.store.GetProjectBySlug(ctx, projectSlug)
 	if err != nil {
 		s.appendAuditBestEffort(ctx, store.AuditEvent{
-			EventType: store.AuditEnvironmentCreate, Outcome: store.AuditFailure,
+			EventType: store.AuditEnvironmentCreate, Outcome: store.AuditFailure, ActorLabel: s.actorName(),
 			ReasonCategory: reasonCategory(err), ProjectSlug: projectSlug, EnvironmentSlug: slug,
 		})
 		return store.Environment{}, err
@@ -261,14 +262,14 @@ func (s *Service) createEnvironment(ctx context.Context, projectSlug, slug, name
 			return err
 		}
 		_, err := tx.AppendAuditEvent(ctx, store.AuditEvent{
-			ID: evID, EventType: store.AuditEnvironmentCreate, Outcome: store.AuditSuccess,
+			ID: evID, EventType: store.AuditEnvironmentCreate, Outcome: store.AuditSuccess, ActorLabel: s.actorName(),
 			ProjectSlug: projectSlug, EnvironmentSlug: slug,
 		})
 		return err
 	})
 	if txErr != nil {
 		s.appendAuditBestEffort(ctx, store.AuditEvent{
-			EventType: store.AuditEnvironmentCreate, Outcome: store.AuditFailure,
+			EventType: store.AuditEnvironmentCreate, Outcome: store.AuditFailure, ActorLabel: s.actorName(),
 			ReasonCategory: reasonCategory(txErr), ProjectSlug: projectSlug, EnvironmentSlug: slug,
 		})
 		return store.Environment{}, txErr
@@ -631,7 +632,7 @@ func (s *Service) GetValueFor(ctx context.Context, actor, projectSlug, envSlug, 
 	err = audit.ReleaseSecretScoped(ctx, actor, s.centralProvider(projectSlug, envSlug), name,
 		fmt.Sprintf("central:get v%d", version), func(ctx context.Context) (string, error) {
 			var gerr error
-			if value, gerr = s.getValue(ctx, projectSlug, envSlug, name, version); gerr != nil {
+			if value, gerr = s.getValue(ctx, actor, projectSlug, envSlug, name, version); gerr != nil {
 				return audit.SecretAcquisitionFailed, gerr
 			}
 			return audit.SecretAcquired, nil
@@ -643,7 +644,7 @@ func (s *Service) GetValueFor(ctx context.Context, actor, projectSlug, envSlug, 
 	return value, nil
 }
 
-func (s *Service) getValue(ctx context.Context, projectSlug, envSlug, name string, version int) (Value, error) {
+func (s *Service) getValue(ctx context.Context, actor, projectSlug, envSlug, name string, version int) (Value, error) {
 	if err := s.Bind(ctx); err != nil {
 		return Value{}, err
 	}
@@ -658,8 +659,8 @@ func (s *Service) getValue(ctx context.Context, projectSlug, envSlug, name strin
 	fail := func(err error, recordedVersion int) error {
 		s.appendAuditBestEffort(ctx, store.AuditEvent{
 			EventType: store.AuditSecretGetReveal, Outcome: store.AuditFailure,
-			ReasonCategory: reasonCategory(err),
-			ProjectSlug:    projectSlug, EnvironmentSlug: envSlug, SecretName: name, Version: recordedVersion,
+			ReasonCategory: reasonCategory(err), ActorLabel: actor,
+			ProjectSlug: projectSlug, EnvironmentSlug: envSlug, SecretName: name, Version: recordedVersion,
 		})
 		return err
 	}
@@ -707,7 +708,7 @@ func (s *Service) getValue(ctx context.Context, projectSlug, envSlug, name strin
 	}
 	if _, err := s.store.AppendAuditEvent(ctx, store.AuditEvent{
 		ID: evID, EventType: store.AuditSecretGetReveal, Outcome: store.AuditSuccess,
-		ProjectSlug: projectSlug, EnvironmentSlug: envSlug, SecretName: name, Version: rec.Version,
+		ActorLabel: actor, ProjectSlug: projectSlug, EnvironmentSlug: envSlug, SecretName: name, Version: rec.Version,
 	}); err != nil {
 		crypto.Zero(pt)
 		return Value{}, fmt.Errorf("persisting reveal audit event: %w (secret not disclosed)", err)
