@@ -93,7 +93,7 @@ func upGlobals(dockerArgs []string) (project string, profiles []string, err erro
 		case name == "--profile":
 			profiles = append(profiles, value)
 		default:
-			return "", nil, fmt.Errorf("%s before 'up' is not supported by 'dso compose'", name)
+			return "", nil, fmt.Errorf("%s before 'up' is not supported by 'docker dso compose'", name)
 		}
 	}
 	return project, profiles, nil
