@@ -348,7 +348,6 @@ export function SecretsContent() {
       total: state.data?.total_count ?? allSecrets.length,
       providerCount: providers.length,
       rotationOn: allSecrets.filter((s) => s.rotation_enabled).length,
-      errored: allSecrets.filter((s) => Boolean(s.last_error) || s.status.toLowerCase().includes('error')).length,
     }),
     [allSecrets, providers, state.data?.total_count]
   )
@@ -382,8 +381,8 @@ export function SecretsContent() {
       {state.loading && (
         <div data-testid="secrets-loading" aria-busy="true" className="space-y-4">
           <span className="sr-only">Loading secrets</span>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            {Array.from({ length: 4 }).map((_, i) => (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            {Array.from({ length: 3 }).map((_, i) => (
               <Card key={i}>
                 <CardHeader className="flex-row items-center gap-2 space-y-0 p-4 pb-2">
                   <Skeleton className="h-4 w-4 rounded-full" />
@@ -434,7 +433,7 @@ export function SecretsContent() {
       {!state.loading && !state.error && state.data && (
         <>
           {allSecrets.length > 0 && (
-            <div data-testid="secrets-summary" className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <div data-testid="secrets-summary" className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <StatTile
                 label="Managed Secrets"
                 value={summary.total}
@@ -453,13 +452,6 @@ export function SecretsContent() {
                 icon={RefreshCcw}
                 tone={summary.rotationOn > 0 ? 'success' : 'neutral'}
                 description={summary.rotationOn > 0 ? 'Rotation configured' : '0 secrets with rotation configured'}
-              />
-              <StatTile
-                label="In Error"
-                value={summary.errored}
-                icon={AlertCircle}
-                tone={summary.errored > 0 ? 'destructive' : 'neutral'}
-                description={summary.errored > 0 ? 'Requires operator review' : '0 secret errors recorded'}
               />
             </div>
           )}

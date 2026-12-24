@@ -129,9 +129,10 @@ export function handleApiError(error: unknown): never {
  * There are no client-visible auth tokens to clear (the session lives in an
  * HttpOnly cookie the server clears on logout / expiry).
  */
-function redirectToLogin() {
+export function redirectToLogin() {
   if (typeof window === 'undefined') return
-  if (window.location.pathname !== '/login') {
+  // The static export serves the page as /login/.
+  if (!window.location.pathname.startsWith('/login')) {
     window.location.href = '/login'
   }
 }

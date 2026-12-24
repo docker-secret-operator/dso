@@ -1,4 +1,15 @@
 import { AuthenticationError } from './errors'
+import { redirectToLogin } from './handle-api-error'
+
+// Polls keep running in an unattended tab. Requests made without recent input
+// are marked so the server does not count them against the idle timeout.
+const IDLE_AFTER_MS = 60_000
+let lastInput = Date.now()
+if (typeof window !== 'undefined') {
+  for (const type of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) {
+    window.addEventListener(type, () => { lastInput = Date.now() }, { capture: true, passive: true })
+  }
+}
 
 /**
  * apiFetch — a thin wrapper around fetch() for same-origin DSO `/api/*`
@@ -21,8 +32,10 @@ import { AuthenticationError } from './errors'
  */
 export async function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers as HeadersInit | undefined)
+  if (Date.now() - lastInput > IDLE_AFTER_MS) headers.set('X-DSO-Background', '1')
   const res = await fetch(input, { ...init, credentials: 'include', headers })
   if (res.status === 401) {
+    redirectToLogin() // also covers callers that swallow the error, such as polls
     throw new AuthenticationError('Your session has expired. Please log in again.')
   }
   return res

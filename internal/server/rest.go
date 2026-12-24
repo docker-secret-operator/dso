@@ -288,7 +288,7 @@ func (s *RESTServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
 		}
-		if method == authSession {
+		if method == authSession && !webuiauth.IsBackground(r) {
 			// Keep the browser cookie lifetime in step with the server-side
 			// idle timer and absolute cap.
 			http.SetCookie(w, s.WebUIAuth.SessionCookie(sess))
@@ -508,7 +508,7 @@ func (s *RESTServer) handleAuthSession(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "WebUI is disabled", http.StatusNotFound)
 		return
 	}
-	sess, err := s.WebUIAuth.Validate(webuiauth.TokenFromRequest(r))
+	sess, err := s.WebUIAuth.ValidateRequest(r)
 	if err != nil {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return

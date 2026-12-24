@@ -77,7 +77,13 @@ export default function LoginPage() {
       })
       if (!res.ok) {
         const data = await res.json().catch(() => ({}))
-        setError(data.error || 'Invalid credentials. Please try again.')
+        if (res.status === 429) {
+          setError('Too many sign-in attempts. Please wait a moment and try again.')
+        } else if (res.status >= 500) {
+          setError('Sign-in is temporarily unavailable. Please try again later.')
+        } else {
+          setError(data.error || 'Invalid credentials. Please try again.')
+        }
         return
       }
       router.replace('/dashboard')

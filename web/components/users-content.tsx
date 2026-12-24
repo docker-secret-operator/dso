@@ -45,6 +45,7 @@ const EVENT_LABELS: Record<string, string> = {
   auth_logout: 'Sign-out',
   session_revoke: 'Session revoked',
   sessions_revoke_others: 'Other sessions revoked',
+  emergency_access_removal: 'Emergency access removal',
 }
 
 function shortId(id: string) {

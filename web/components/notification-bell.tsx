@@ -89,7 +89,7 @@ export function NotificationBell() {
             {failures.length === 0 ? (
               <p className="px-4 py-6 text-center text-xs text-muted-foreground">No recent failures.</p>
             ) : (
-              failures.slice(0, 20).map((ev, idx) => (
+              failures.slice(-20).reverse().map((ev, idx) => (
                 <div
                   key={`${ev.timestamp}-${idx}`}
                   className={cn(

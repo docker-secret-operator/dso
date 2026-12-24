@@ -1,7 +1,7 @@
 import { apiFetch } from '../api-fetch'
 
 /** The authentication-related events in the durable audit trail. */
-export const AUTH_EVENT_NAMES = ['auth_login', 'auth_logout', 'session_revoke', 'sessions_revoke_others'] as const
+export const AUTH_EVENT_NAMES = ['auth_login', 'auth_logout', 'session_revoke', 'sessions_revoke_others', 'emergency_access_removal'] as const
 export type AuthEventName = (typeof AUTH_EVENT_NAMES)[number]
 
 export interface AuthActivityEvent {

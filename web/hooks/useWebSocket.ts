@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState, useCallback, useRef } from 'react'
+import { redirectToLogin } from '@/lib/handle-api-error'
 
 /**
  * PASS 3 SCOPE, extended in Phase 5: this Event type matches the REAL
@@ -94,6 +95,10 @@ export function useWebSocket(path = '/api/events/ws', options: UseWebSocketOptio
   const isFirstConnectRef = useRef(true)
   const mountedRef = useRef(true)
   const connectingRef = useRef(false)
+  // Frames held in history (newest first), and how many copies of each the
+  // current connection's replay of recent history may still repeat.
+  const framesRef = useRef<string[]>([])
+  const replayRef = useRef(new Map<string, number>())
 
   // Latest-callback refs: onConnect/onReconnect/onDisconnect/onError are
   // read from these inside `connect`, so a caller passing new inline
@@ -141,6 +146,10 @@ export function useWebSocket(path = '/api/events/ws', options: UseWebSocketOptio
         connectingRef.current = false
         if (!mountedRef.current) { ws.close(); return }
         setConnectionState('connected')
+        replayRef.current = new Map()
+        for (const frame of framesRef.current) {
+          replayRef.current.set(frame, (replayRef.current.get(frame) ?? 0) + 1)
+        }
         const wasReconnect = !isFirstConnectRef.current
         isFirstConnectRef.current = false
         reconnectAttemptsRef.current = 0
@@ -161,6 +170,12 @@ export function useWebSocket(path = '/api/events/ws', options: UseWebSocketOptio
           }
 
           const validEvent = data as Event
+          const replayed = replayRef.current.get(event.data) ?? 0
+          if (replayed > 0) {
+            replayRef.current.set(event.data, replayed - 1)
+            return
+          }
+          framesRef.current = [event.data, ...framesRef.current].slice(0, maxMessageHistory)
           setEvents((prev) => {
             // Add new event and maintain bounded history
             // Slice first to avoid unbounded growth during state updates
@@ -177,11 +192,18 @@ export function useWebSocket(path = '/api/events/ws', options: UseWebSocketOptio
         onErrorRef.current?.(new Error('WebSocket error'))
       }
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         connectingRef.current = false
         wsRef.current = null
         if (!mountedRef.current) return
         onDisconnectRef.current?.()
+
+        // 1008: the server ended the session. Retrying would only get 401s.
+        if (event?.code === 1008) {
+          setConnectionState('disconnected')
+          redirectToLogin()
+          return
+        }
 
         // Check if we've exceeded max reconnection attempts
         if (reconnectAttemptsRef.current >= MAX_RECONNECT_ATTEMPTS) {

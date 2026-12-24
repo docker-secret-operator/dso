@@ -14,7 +14,7 @@ const sessionCtxKey ctxKey = iota
 // context for downstream handlers (e.g. to gate admin-only routes).
 func (m *Manager) RequireSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sess, err := m.Validate(TokenFromRequest(r))
+		sess, err := m.ValidateRequest(r)
 		if err != nil {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -28,7 +28,7 @@ func (m *Manager) RequireSession(next http.Handler) http.Handler {
 // session cookie BEFORE upgrading the connection. Returns the session on
 // success; the caller should refuse the upgrade and respond 401 on error.
 func (m *Manager) CheckHandshake(r *http.Request) (*Session, error) {
-	return m.Validate(TokenFromRequest(r))
+	return m.ValidateRequest(r)
 }
 
 // SessionFromContext returns the Session stored by RequireSession, if any.

@@ -58,7 +58,7 @@ func (s *RESTServer) authenticate(r *http.Request) (authMethod, *webuiauth.Sessi
 		}
 	}
 	if s.WebUIAuth != nil {
-		if sess, err := s.WebUIAuth.Validate(webuiauth.TokenFromRequest(r)); err == nil {
+		if sess, err := s.WebUIAuth.ValidateRequest(r); err == nil {
 			return authSession, sess
 		}
 		return authNone, nil
