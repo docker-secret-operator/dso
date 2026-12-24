@@ -4,10 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
-	"github.com/docker-secret-operator/dso/internal/bootstrap"
 	"github.com/docker-secret-operator/dso/pkg/api"
 )
 
@@ -104,38 +102,6 @@ func TestStateDirCheck_025(t *testing.T) {
 	})
 }
 
-func statSnapshot(t *testing.T, root string) map[string]string {
-	t.Helper()
-	out := map[string]string{}
-	_ = filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
-		if err != nil || p == root {
-			return err
-		}
-		st := fi.Sys().(*syscall.Stat_t)
-		out[p] = strings.Join([]string{fi.Mode().String(), string(rune(st.Uid)), string(rune(st.Gid))}, "|")
-		return nil
-	})
-	return out
-}
-
-func populateChildren(t *testing.T, dir string) {
-	t.Helper()
-	for rel, mode := range map[string]os.FileMode{
-		"plugins/p": 0o755, "state/rotations.json": 0o600, "vault.db": 0o666, "ledger/ledger.key": 0o400,
-	} {
-		p := filepath.Join(dir, rel)
-		if err := os.MkdirAll(filepath.Dir(p), 0o777); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(p, mode); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 func TestRotationCheck_024_Ledger(t *testing.T) {
 	rc := newTestRotationChecks()
 	t.Run("active", func(t *testing.T) {
@@ -166,6 +132,3 @@ func TestRotationCheck_024_Ledger(t *testing.T) {
 		assertInfo(t, rc.checkLedger(nil, os.ErrNotExist))
 	})
 }
-
-// bootstrapApply is the production primitive under its test-local name.
-var bootstrapApply = bootstrap.ApplyDirectoryNoFollow

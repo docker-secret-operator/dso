@@ -29,23 +29,23 @@ dso audit integrity verify [flags]
 ### Options
 
 ```
-      --accept-first              establish trusted state on the first run
-      --bucket string             evidence bucket
-      --ca-file string            PEM CA bundle for a private endpoint
-      --credentials-file string   private JSON file with access_key_id and secret_access_key
-      --endpoint string           S3-compatible endpoint (https; empty for AWS S3)
-  -h, --help                      help for verify
-      --json                      print the report as JSON
-      --ledger-copy string        a copy of the ledger to compare records
-      --ledger-id string          ledger id recorded at activation
-      --max-age duration          oldest acceptable newest checkpoint, e.g. 15m
-      --path-style                use path-style addressing
-      --prefix string             object prefix (default "dso")
-      --public-key stringArray    trusted public key (repeat after rotation)
-      --region string             region
-      --revoked stringArray       PUBLICKEY=LAST_GOOD_NUMBER for a compromised key
-      --trusted-checkpoint string NUMBER=DIGEST of a checkpoint you already trust; verification starts there
-      --trusted-state string      this verifier's own state file (private)
+      --accept-first                establish trusted state on the first run
+      --bucket string               evidence bucket
+      --ca-file string              PEM CA bundle for a private endpoint
+      --credentials-file string     private JSON file with access_key_id and secret_access_key
+      --endpoint string             S3-compatible endpoint (https; empty for AWS S3)
+  -h, --help                        help for verify
+      --json                        print the report as JSON
+      --ledger-copy string          a copy of the ledger to compare records
+      --ledger-id string            ledger id recorded at activation
+      --max-age duration            oldest acceptable newest checkpoint, e.g. 15m
+      --path-style                  use path-style addressing
+      --prefix string               object prefix (default "dso")
+      --public-key stringArray      trusted public key (repeat after rotation)
+      --region string               region
+      --revoked stringArray         PUBLICKEY=LAST_GOOD_NUMBER for a compromised key
+      --trusted-checkpoint string   NUMBER=DIGEST of a checkpoint you already trust; verification starts there
+      --trusted-state string        this verifier's own state file (private)
 ```
 
 ### Options inherited from parent commands

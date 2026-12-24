@@ -178,10 +178,10 @@ func checkHashManifest(pluginDir string) error {
 
 // hashFile returns the lowercase hex SHA256 of the file at path.
 func hashFile(path string) (string, error) {
-	// #nosec G304 -- path comes from os.ReadDir(pluginDir) filtered to
+	// #nosec G304 G703 -- path comes from os.ReadDir(pluginDir) filtered to
 	// "dso-provider-*" entries (see caller) -- DSO's own plugin directory
 	// listing, not attacker/remote input
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 G703 -- see above
 	if err != nil {
 		return "", err
 	}

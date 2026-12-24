@@ -46,7 +46,7 @@ dso central restore [flags]
 
 ```
       --dry-run             validate the candidate and report the result without modifying the active database
-      --force               skip the interactive confirmation prompt (non-interactive restore)
+      --force               skip the first confirmation prompt (the second one, asked for an untrusted active database, is never skipped)
       --from string         path to the backup to restore from (required)
   -h, --help                help for restore
       --replace-unrelated   allow replacing an active database that is bound to a different root key

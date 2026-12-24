@@ -26,11 +26,11 @@ dso setup [flags]
 
 ```
       --auto-detect       Auto-detect cloud provider from instance metadata
-      --enable-nonroot    Enable non-root user access to DSO
+      --enable-nonroot    Add the user who ran sudo to the dso group (agent mode only)
   -h, --help              help for setup
       --mode string       Deployment mode: local or agent (cloud)
-      --provider string   Cloud provider: aws, azure, vault, huawei
-      --replace-config    Replace an existing DSO configuration with a freshly generated one (the existing file is backed up first); without this flag setup refuses to overwrite it
+      --provider string   Cloud provider: aws, azure, vault, local
+      --replace-config    Replace an existing DSO configuration with a freshly generated one (also replaces a different dso-agent.service; existing files are backed up first); without this flag setup refuses to overwrite them
 ```
 
 ### Options inherited from parent commands

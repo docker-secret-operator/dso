@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker-secret-operator/dso/internal/audit"
 	"sort"
 	"strings"
@@ -273,7 +274,7 @@ func (rs *RollingStrategy) cleanupContainerWithRetry(ctx context.Context, contai
 
 		// Try to remove the container
 		removeErr := rs.cli.ContainerRemove(ctx, containerID, container.RemoveOptions{Force: true})
-		if removeErr != nil && !client.IsErrNotFound(removeErr) {
+		if removeErr != nil && !cerrdefs.IsNotFound(removeErr) {
 			if attempt < maxAttempts {
 				rs.logger.Warn("Failed to remove backup container, will retry",
 					zap.String("backup_name", backupName),

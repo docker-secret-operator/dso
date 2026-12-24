@@ -19,7 +19,7 @@ func nextAddr(t *testing.T, m *Manager, port int) string {
 // Each host port is its own pool, with its own container port.
 func TestPortsDoNotShareBackends(t *testing.T) {
 	m := NewManager(zap.NewNop())
-	defer m.Stop(time.Second)
+	defer func() { _ = m.Stop(time.Second) }()
 	for _, r := range []struct {
 		id, ip          string
 		host, container int
