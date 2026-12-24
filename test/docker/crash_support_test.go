@@ -188,6 +188,7 @@ func newCrashCase(t *testing.T, sess *dockerguard.Session, arts crashArtifacts, 
 		t.Fatal(err)
 	}
 	c.root = root
+	initCrashLedger(t, arts.dso, root.State)
 	c.token = "vt-" + randHex(8)
 	c.vault = harness.NewVaultStub(c.token)
 	c.owner = "dso-crash-" + randHex(4)
@@ -300,6 +301,21 @@ func (c *crashCase) startWorkloads() {
 	c.foreign = c.docker(append(append([]string{"run", "-d", "--name", c.service + "_dso_backup_999"},
 		c.labels("--label", "dso.reloader=true", "--label", "dso.owner=someone-else-"+randHex(3), "--label", "dso.secrets="+c.secretKeys[0], "--label", "dso.update.strategy="+string(c.strategy))...),
 		testImage, "sh", "-c", "trap 'exit 0' TERM; while true; do sleep 1 & wait $!; done")...)
+}
+
+// initCrashLedger gives the case's agent an initialized schema v2 audit ledger, without which it releases no
+// secret. Initialization needs real root (a user namespace does not satisfy the path ownership checks).
+func initCrashLedger(t *testing.T, dso, stateDir string) {
+	t.Helper()
+	if os.Geteuid() != 0 {
+		t.Fatal("the crash suite must run as root: its agents need an initialized audit ledger")
+	}
+	cmd := exec.Command(dso, "audit", "init", "--ledger", filepath.Join(stateDir, "audit.jsonl"), // #nosec G204 -- the binary built for this run
+		"--confirm-new-installation", "--schema-v2")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("initializing the test ledger: %v\n%s", err, out)
+	}
 }
 
 // removeContainers removes this case's containers: every container labelled with the

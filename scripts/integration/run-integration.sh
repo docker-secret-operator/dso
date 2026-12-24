@@ -39,7 +39,7 @@ cleanup() {
 trap cleanup EXIT
 
 set +e
-go test -tags dockerint -json -count=1 -timeout "${DSO_IT_TIMEOUT:-30m}" ./test/docker/... >"$ART/test.json" 2>"$ART/test.err"
+go test -tags dockerint,dsotest -json -count=1 -timeout "${DSO_IT_TIMEOUT:-30m}" ./test/docker/... >"$ART/test.json" 2>"$ART/test.err"
 rc=$?
 set -e
 

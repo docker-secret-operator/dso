@@ -70,19 +70,28 @@ fi
 if [[ -e /etc/dso-integration/environment ]]; then
   die "/etc/dso-integration/environment already exists: this VM is already provisioned (destroy and recreate it)"
 fi
-# Never merge into or overwrite an existing daemon configuration.
-if [[ -s /etc/docker/daemon.json ]]; then
+# Never merge into or overwrite an existing daemon configuration. The one exception is a
+# GitHub-hosted runner (--ci-ephemeral), whose image ships one and is discarded after the job:
+# there the label is added and every existing setting is kept.
+if [[ -s /etc/docker/daemon.json && $CI_EPHEMERAL -ne 1 ]]; then
   die "/etc/docker/daemon.json already exists and is non-empty: refusing to overwrite"
 fi
 
 env_id="env-$(head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 install -m 0755 -d /etc/docker
 umask 022
-cat >/etc/docker/daemon.json <<JSON
-{
-  "labels": ["dso.test.environment=${env_id}"]
-}
-JSON
+existing_config='{}'
+if [[ -s /etc/docker/daemon.json ]]; then
+  command -v jq >/dev/null || die "jq is required to add the label to the existing daemon.json"
+  existing_config="$(cat /etc/docker/daemon.json)"
+fi
+if [[ "$existing_config" == '{}' ]]; then
+  printf '{\n  "labels": ["dso.test.environment=%s"]\n}\n' "$env_id" >/etc/docker/daemon.json
+else
+  merged="$(jq --arg l "dso.test.environment=${env_id}" '.labels = ((.labels // []) + [$l])' <<<"$existing_config")" \
+    || die "the existing daemon.json is not a JSON object: refusing to change it"
+  printf '%s\n' "$merged" >/etc/docker/daemon.json
+fi
 systemctl restart docker
 
 daemon_id="$(docker info --format '{{.ID}}')"

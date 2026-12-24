@@ -85,7 +85,7 @@ N19_DIAG_TESTS=(TestN19Diag_A_CreatedNotStartedWithTmpfs TestN19Diag_B_ArchiveIn
   TestN19Diag_J_RemovalAndScopedCleanup TestN19Diag_K_ManagedRollingFileRotation TestN19Diag_L_ManagedRecreateFileRotation
   TestN19Diag_M_ReadinessGateWithAbsentFile TestN19Diag_R_MinimalReproducer)
 CRASH_PATTERN='^TestCrash'
-CRASH_TAGS="${DSO_IT_CRASH_TAGS:-dockerint}"
+CRASH_TAGS="${DSO_IT_CRASH_TAGS:-dockerint,dsotest}"
 CRASH_MIN_TESTS="${DSO_IT_CRASH_MIN_TESTS:-1}"
 S3_TEST=TestS3_RotationStrategies
 
@@ -578,18 +578,18 @@ m0_step compose-cancellation s_compose_cancel
 # Guarded scenarios (test/dockerguard re-verifies the daemon identity in TestMain; it FAILS, not skips, on a wrong daemon).
 export DSO_INTEGRATION_TESTS=1
 SIG_REQ="$(printf '%s ' "${SIGNAL_TESTS[@]}")${S3_TEST}/signal-rejects-env-secret"
-gotest_step scenario-signal 0 3 "$SIG_REQ" -tags dockerint -run "$(alt "${SIGNAL_TESTS[@]}" "$S3_TEST")/^signal-rejects-env-secret\$" ./test/docker
+gotest_step scenario-signal 0 3 "$SIG_REQ" -tags dockerint,dsotest -run "$(alt "${SIGNAL_TESTS[@]}" "$S3_TEST")/^signal-rejects-env-secret\$" ./test/docker
 RST_REQ="$(printf '%s ' "${RESTART_TESTS[@]}")${S3_TEST}/restart"
-gotest_step scenario-restart 0 2 "$RST_REQ" -tags dockerint -run "$(alt "${RESTART_TESTS[@]}" "$S3_TEST")/^restart\$" ./test/docker
+gotest_step scenario-restart 0 2 "$RST_REQ" -tags dockerint,dsotest -run "$(alt "${RESTART_TESTS[@]}" "$S3_TEST")/^restart\$" ./test/docker
 RLL_REQ="$(printf '%s ' "${ROLLING_TESTS[@]}")${S3_TEST}/rolling"
-gotest_step scenario-rolling 0 7 "$RLL_REQ" -tags dockerint -run "$(alt "${ROLLING_TESTS[@]}" "$S3_TEST")/^rolling\$" ./test/docker
-GOTEST_POST=post_traffic gotest_step scenario-traffic 0 5 "${TRAFFIC_TESTS[*]}" -tags dockerint -run '^TestTraffic_' ./test/docker
-gotest_step scenario-recovery-realdaemon 0 3 "${RECOVERY_TESTS[*]}" -tags dockerint -run '^TestRecovery_RealDaemon_' ./test/docker
+gotest_step scenario-rolling 0 7 "$RLL_REQ" -tags dockerint,dsotest -run "$(alt "${ROLLING_TESTS[@]}" "$S3_TEST")/^rolling\$" ./test/docker
+GOTEST_POST=post_traffic gotest_step scenario-traffic 0 5 "${TRAFFIC_TESTS[*]}" -tags dockerint,dsotest -run '^TestTraffic_' ./test/docker
+gotest_step scenario-recovery-realdaemon 0 3 "${RECOVERY_TESTS[*]}" -tags dockerint,dsotest -run '^TestRecovery_RealDaemon_' ./test/docker
 # Real-process termination + recovery (harness under test/docker; fault hook behind the dsofault tag).
 # Zero matched tests, or all skipped, FAILS/INCOMPLETEs this step: it can never pass vacuously.
 GOTEST_POST=post_crash gotest_step scenario-crash-recovery 0 "$CRASH_MIN_TESTS" "" -tags "$CRASH_TAGS" -run "$CRASH_PATTERN" ./test/docker
-gotest_step scenario-ownership-concurrency 0 "${#OWNERSHIP_TESTS[@]}" "${OWNERSHIP_TESTS[*]}" -tags dockerint -run "$(alt "${OWNERSHIP_TESTS[@]}")" ./test/docker
-gotest_step scenario-inject 0 "${#INJECT_TESTS[@]}" "${INJECT_TESTS[*]}" -tags dockerint -run "$(alt "${INJECT_TESTS[@]}")" ./test/docker
+gotest_step scenario-ownership-concurrency 0 "${#OWNERSHIP_TESTS[@]}" "${OWNERSHIP_TESTS[*]}" -tags dockerint,dsotest -run "$(alt "${OWNERSHIP_TESTS[@]}")" ./test/docker
+gotest_step scenario-inject 0 "${#INJECT_TESTS[@]}" "${INJECT_TESTS[*]}" -tags dockerint,dsotest -run "$(alt "${INJECT_TESTS[@]}")" ./test/docker
 # N19 diagnostic: its own step; all named tests must RUN and the evidence lines must be captured. A demonstrated N19
 # failure does NOT fail this step (the verdict is a finding and keeps release_readiness INCOMPLETE).
 GOTEST_POST=post_n19 gotest_step scenario-n19-diagnostic 0 "${#N19_DIAG_TESTS[@]}" "${N19_DIAG_TESTS[*]}" -tags dockerint -timeout "${DSO_IT_N19_GO_TIMEOUT:-40m}" -run '^TestN19Diag_' ./test/docker

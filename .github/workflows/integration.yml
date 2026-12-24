@@ -69,7 +69,16 @@ jobs:
           DSO_IT_TIMEOUT: 35m
         run: |
           set -o pipefail
-          ./scripts/integration/run-integration.sh 2>&1 | tee test.log
+          # As root, like the agent in production: each crash case initializes an audit ledger, which needs
+          # root. -buildvcs=false because root builds a checkout owned by the runner user.
+          sudo -H env "PATH=$PATH" GOFLAGS=-buildvcs=false "DSO_IT_SENTINEL=$DSO_IT_SENTINEL" \
+            "DSO_IT_ARTIFACTS=$DSO_IT_ARTIFACTS" "DSO_IT_TIMEOUT=$DSO_IT_TIMEOUT" \
+            ./scripts/integration/run-integration.sh 2>&1 | tee test.log
+
+      # The leak scan and the upload below run as the runner user.
+      - name: Hand artifacts back to the runner user
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" artifacts 2>/dev/null || true
 
       - name: Collect Docker state on failure
         if: failure()
