@@ -42,62 +42,86 @@ func validateDockerArgs(args []string) error {
 		"stop": true, "restart": true, "pull": true,
 	}
 
-	foundCmd := false
 	for _, arg := range args {
 		// Reject shell metacharacters (G204)
 		if strings.ContainsAny(arg, ";&|$`\"") {
 			return fmt.Errorf("invalid character in arguments: %s", arg)
 		}
-
-		// The first non-flag argument should be an allowed subcommand
-		if !foundCmd && !strings.HasPrefix(arg, "-") {
-			if !allowedCmds[arg] {
-				return fmt.Errorf("unsupported docker compose command: %s", arg)
-			}
-			foundCmd = true
-		}
+	}
+	if i := subcommandIndex(args); i >= 0 && !allowedCmds[args[i]] {
+		return fmt.Errorf("unsupported docker compose command: %s", args[i])
 	}
 	return nil
 }
 
+// composeValueFlags are the docker compose global flags whose value is the next argument.
+var composeValueFlags = map[string]bool{
+	"-f": true, "--file": true, "-p": true, "--project-name": true, "--profile": true,
+	"--env-file": true, "--project-directory": true, "--ansi": true, "--progress": true, "--parallel": true,
+}
+
+// subcommandIndex returns the position of the compose subcommand, or -1.
+func subcommandIndex(args []string) int {
+	for i := 0; i < len(args); i++ {
+		if composeValueFlags[args[i]] {
+			i++
+		} else if !strings.HasPrefix(args[i], "-") {
+			return i
+		}
+	}
+	return -1
+}
+
+// upGlobals checks the arguments of an 'up'. DSO builds that compose command
+// itself, so a global flag it cannot carry over is refused rather than dropped.
+func upGlobals(dockerArgs []string) (project string, profiles []string, err error) {
+	up := subcommandIndex(dockerArgs)
+	for i := 0; i < len(dockerArgs); i++ {
+		name, value, inline := strings.Cut(dockerArgs[i], "=")
+		isFile := name == "-f" || name == "--file"
+		if i == up || (i > up && !isFile) {
+			continue
+		}
+		if !inline && composeValueFlags[name] && i+1 < len(dockerArgs) {
+			i++
+			value = dockerArgs[i]
+		}
+		switch {
+		case isFile:
+		case name == "-p" || name == "--project-name":
+			project = value
+		case name == "--profile":
+			profiles = append(profiles, value)
+		default:
+			return "", nil, fmt.Errorf("%s before 'up' is not supported by 'dso compose'", name)
+		}
+	}
+	return project, profiles, nil
+}
+
 // extractUpArgs detects whether dockerArgs contains an "up" subcommand and, if so,
-// returns the compose file (from -f/--file), the args that follow "up", and true.
-// The -f flag is stripped from the returned extraArgs since RunComposeUpWithEnv
-// receives the compose file as a separate parameter.
-func extractUpArgs(dockerArgs []string) (composeFile string, extraArgs []string, isUp bool) {
-	upIdx := -1
+// returns the compose files (every -f/--file, in order), the args that follow
+// "up", and true. The file flags are stripped from extraArgs since
+// RunComposeUpWithEnv receives the files separately.
+func extractUpArgs(dockerArgs []string) (files, extraArgs []string, isUp bool) {
+	upIdx := subcommandIndex(dockerArgs)
+	if upIdx == -1 || dockerArgs[upIdx] != "up" {
+		return nil, nil, false
+	}
 	for i := 0; i < len(dockerArgs); i++ {
 		arg := dockerArgs[i]
-		if (arg == "-f" || arg == "--file") && i+1 < len(dockerArgs) {
-			composeFile = dockerArgs[i+1]
+		switch {
+		case i == upIdx:
+		case (arg == "-f" || arg == "--file") && i+1 < len(dockerArgs):
 			i++
-			continue
-		}
-		if strings.HasPrefix(arg, "--file=") {
-			composeFile = strings.TrimPrefix(arg, "--file=")
-			continue
-		}
-		if !strings.HasPrefix(arg, "-") && arg == "up" {
-			upIdx = i
-			break
+			files = append(files, dockerArgs[i])
+		case strings.HasPrefix(arg, "--file="):
+			files = append(files, strings.TrimPrefix(arg, "--file="))
+		case i > upIdx:
+			extraArgs = append(extraArgs, arg)
 		}
 	}
-	if upIdx == -1 {
-		return "", nil, false
-	}
-	// Collect args after "up", stripping any -f flags that appear there too
-	for i := upIdx + 1; i < len(dockerArgs); i++ {
-		arg := dockerArgs[i]
-		if (arg == "-f" || arg == "--file") && i+1 < len(dockerArgs) {
-			i++
-			continue
-		}
-		if strings.HasPrefix(arg, "--file=") {
-			continue
-		}
-		extraArgs = append(extraArgs, arg)
-	}
-	return composeFile, extraArgs, true
+	return files, extraArgs, true
 }
 
 func NewComposeCmd() *cobra.Command {
@@ -109,11 +133,6 @@ func NewComposeCmd() *cobra.Command {
 			configPath := extractConfigFromArgs(os.Args)
 			if configPath == "" {
 				configPath = ResolveConfig()
-			}
-
-			// Validate arguments before any processing
-			if err := validateDockerArgs(args); err != nil {
-				return fmt.Errorf("%w", err)
 			}
 
 			var dockerArgs []string
@@ -133,21 +152,36 @@ func NewComposeCmd() *cobra.Command {
 				dockerArgs = append(dockerArgs, arg)
 			}
 
+			// Validate after removing DSO's own flags, so their values are not read as a subcommand.
+			if err := validateDockerArgs(dockerArgs); err != nil {
+				return fmt.Errorf("%w", err)
+			}
+
 			// For 'up', delegate to RunComposeUpWithEnv which injects DSO labels
 			// (dso.reloader, dso.secrets, dso.compose.path) into every service so
 			// the rotation agent can track containers without manual config.
-			composeFile, upExtraArgs, isUp := extractUpArgs(dockerArgs)
+			composeFiles, upExtraArgs, isUp := extractUpArgs(dockerArgs)
 			if isUp {
-				if composeFile == "" {
+				project, profiles, err := upGlobals(dockerArgs)
+				if err != nil {
+					return err
+				}
+				if len(profiles) > 0 {
+					// The compose child inherits this; it is the flag's documented equivalent.
+					if err := os.Setenv("COMPOSE_PROFILES", strings.Join(profiles, ",")); err != nil {
+						return err
+					}
+				}
+				if len(composeFiles) == 0 {
 					if _, err := os.Stat("docker-compose.yml"); err == nil {
-						composeFile = "docker-compose.yml"
+						composeFiles = []string{"docker-compose.yml"}
 					} else if _, err := os.Stat("docker-compose.yaml"); err == nil {
-						composeFile = "docker-compose.yaml"
+						composeFiles = []string{"docker-compose.yaml"}
 					} else {
 						return fmt.Errorf("%s", "Error: No docker-compose.yml or docker-compose.yaml found.")
 					}
 				}
-				if err := core.RunComposeUpWithEnv(composeFile, upExtraArgs, configPath, false); err != nil {
+				if err := core.RunComposeUpWithEnv(composeFiles, project, upExtraArgs, configPath, false); err != nil {
 					return fmt.Errorf("%w", err)
 				}
 				return nil

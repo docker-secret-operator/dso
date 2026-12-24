@@ -185,10 +185,7 @@ func editConfig(configPath string) error {
 		fmt.Println()
 		fmt.Println("Configuration changed. Validating...")
 		if err := validateConfigFile(configPath); err != nil {
-			fmt.Printf("⚠ Validation failed: %v\n", err)
-			fmt.Println()
-			fmt.Print("Configuration saved but contains errors. Fix them before running commands that use the config.\n")
-			return nil // Don't fail, let user decide
+			return fmt.Errorf("configuration saved but validation failed: %w\nFix it before running commands that use the config", err)
 		}
 
 		fmt.Println("✓ Configuration is valid")

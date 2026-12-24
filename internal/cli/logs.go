@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -99,7 +100,7 @@ func runJournaldLogs(ctx context.Context, out, errOut io.Writer, follow bool, si
 		"-u", "dso-agent",
 		"-l", // full output, no ellipsis
 		"--no-pager",
-		fmt.Sprintf("-n %d", tail),
+		"-n", strconv.Itoa(tail),
 	}
 
 	if follow {
@@ -117,15 +118,9 @@ func runJournaldLogs(ctx context.Context, out, errOut io.Writer, follow bool, si
 		}
 	}
 
-	// Flatten args (some entries already have spaces)
-	var flatArgs []string
-	for _, a := range args {
-		flatArgs = append(flatArgs, strings.Fields(a)...)
-	}
-
 	printHeaderTo(out)
 
-	journalCmd := exec.CommandContext(ctx, "journalctl", flatArgs...) // #nosec G204 -- fixed binary name; arguments are built from validated flags, not a shell
+	journalCmd := exec.CommandContext(ctx, "journalctl", args...) // #nosec G204 -- fixed binary name; arguments are built from validated flags, not a shell
 	journalCmd.Stdout = &logColorWriter{writer: out, levelFilter: strings.ToUpper(level)}
 	journalCmd.Stderr = errOut
 

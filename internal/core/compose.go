@@ -99,9 +99,59 @@ func serviceIsTarget(name string, svc map[string]interface{}, sec config.SecretM
 	return serviceConsumesSecret(svc, sec)
 }
 
-// RunComposeUpWithEnv parses the compose file, fetches DSO custom secrets for env overrides, merges them with dso.yaml configurations, and dynamically runs docker compose up via stdin.
+// ReadComposeFiles returns the compose document for files. Several files are
+// merged by docker compose itself, leaving variables, paths and dsofile://
+// references as written and keeping every profile's services.
+func ReadComposeFiles(files []string) ([]byte, error) {
+	paths := make([]string, len(files))
+	for i, f := range files {
+		// G304: Ensure the filename is safe and does not escape the workspace
+		p, err := config.IsSafePath("", f)
+		if err != nil {
+			return nil, fmt.Errorf("invalid compose file path: %w", err)
+		}
+		paths[i] = p
+	}
+	if len(paths) == 1 {
+		data, err := os.ReadFile(paths[0]) // #nosec G304 -- constrained by config.IsSafePath.
+		if err != nil {
+			return nil, fmt.Errorf("failed to read compose file %s: %w", files[0], err)
+		}
+		return data, nil
+	}
+
+	args := []string{"compose"}
+	for _, p := range paths {
+		args = append(args, "-f", p)
+	}
+	args = append(args, "--profile", "*", "config", "--no-interpolate", "--no-normalize", "--no-path-resolution")
+	cmd := exec.Command("docker", args...) // #nosec G204 -- no shell; paths checked above.
+	cmd.Stderr = os.Stderr
+	merged, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("merging compose files: %w", err)
+	}
+
+	var doc ComposeFile
+	if err := yaml.Unmarshal(merged, &doc); err != nil {
+		return nil, fmt.Errorf("failed to parse merged compose file: %w", err)
+	}
+	// compose writes its default port mode out; drop it so the ports stay proxiable.
+	for _, svc := range doc.Services {
+		s, _ := svc.(map[string]interface{})
+		ports, _ := s["ports"].([]interface{})
+		for _, p := range ports {
+			if m, ok := p.(map[string]interface{}); ok && m["mode"] == "ingress" {
+				delete(m, "mode")
+			}
+		}
+	}
+	return yaml.Marshal(&doc)
+}
+
+// RunComposeUpWithEnv parses the compose files, fetches DSO custom secrets for env overrides, merges them with dso.yaml configurations, and dynamically runs docker compose up via stdin.
 // If preInjected is non-nil, those secrets are used directly instead of connecting back to the agent (used during rotation to avoid self-call deadlock).
-func RunComposeUpWithEnv(filename string, extraArgs []string, configPath string, dryRun bool, preInjected ...map[string]string) error {
+func RunComposeUpWithEnv(files []string, projectName string, extraArgs []string, configPath string, dryRun bool, preInjected ...map[string]string) error {
 	envMap := make(map[string]string)
 	for _, e := range os.Environ() {
 		parts := strings.SplitN(e, "=", 2)
@@ -155,16 +205,11 @@ func RunComposeUpWithEnv(filename string, extraArgs []string, configPath string,
 		}
 	}
 
-	// G304: Ensure the filename is safe and does not escape the workspace
-	safePath, err := config.IsSafePath("", filename)
+	data, err := ReadComposeFiles(files)
 	if err != nil {
-		return fmt.Errorf("invalid compose file path: %w", err)
+		return err
 	}
-
-	data, err := os.ReadFile(safePath) // #nosec G304 -- safePath is constrained by config.IsSafePath.
-	if err != nil {
-		return fmt.Errorf("failed to read compose file %s: %w", filename, err)
-	}
+	filename := files[0] // relative paths and the default project name follow the first file
 
 	var parsed ComposeFile
 	if err := yaml.Unmarshal(data, &parsed); err != nil {
@@ -326,7 +371,9 @@ func RunComposeUpWithEnv(filename string, extraArgs []string, configPath string,
 	}
 
 	// Step 2: Run docker compose via stdin
-	projectName := filepath.Base(filepath.Dir(absPath))
+	if projectName == "" {
+		projectName = filepath.Base(filepath.Dir(absPath))
+	}
 
 	// We use '-f -' to read the transformed YAML from stdin, avoiding disk leakage.
 	args := append([]string{"compose", "-p", projectName, "-f", "-", "up"}, extraArgs...)

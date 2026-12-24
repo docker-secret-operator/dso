@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -101,17 +100,14 @@ Exit status:
   0   resolved: a safe end state was established (or the record was already
       gone, retired by a later committed rotation)
   1   usage error, or the command could not reach the agent
-  22  found, but unresolved: unchanged, retry later or use manual recovery`,
+  20  found, but unresolved: unchanged, retry later or use manual recovery
+  22  no record has that rotation id or journal key`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			rotationID := args[0]
 			if !recoveryIDPattern.MatchString(rotationID) {
 				return errors.New("invalid rotation id: use the rotation_id or journal_key shown by 'dso recovery list'")
 			}
-			socketPath := socket
-			if custom := os.Getenv("DSO_SOCKET_PATH"); custom != "" {
-				socketPath = custom
-			}
-			client, err := injector.NewAgentClient(socketPath)
+			client, err := injector.NewAgentClient(resolveAgentSocket(cmd, socket))
 			if err != nil {
 				return fmt.Errorf("agent not available: %w\n\nEnsure 'docker dso up' or 'dso-agent' is running", err)
 			}

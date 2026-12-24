@@ -24,7 +24,8 @@ Exit status:
   0   resolved: a safe end state was established (or the record was already
       gone, retired by a later committed rotation)
   1   usage error, or the command could not reach the agent
-  22  found, but unresolved: unchanged, retry later or use manual recovery
+  20  found, but unresolved: unchanged, retry later or use manual recovery
+  22  no record has that rotation id or journal key
 
 ```
 dso recovery interrupt <rotation-id> [flags]

@@ -19,7 +19,7 @@ docker dso
 │   ├── --auto-detect      # Auto-detect cloud provider
 │   ├── --mode [local|agent] # Specify deployment mode
 │   ├── --provider <name>  # Specify cloud provider
-│   └── --enable-nonroot   # Enable non-root access
+│   └── --enable-nonroot   # Add your user to the dso group
 ├── bootstrap               # Initialize DSO runtime (Phase 1, manual alternative)
 │   ├── local              # Setup local development mode (~/.dso/)
 │   └── agent              # Setup production agent mode with systemd
@@ -72,7 +72,8 @@ The wizard will:
 - `--auto-detect` — Auto-detect cloud provider without prompting
 - `--mode local|agent` — Skip mode selection, use specified mode
 - `--provider <name>` — Skip provider detection, use specified provider
-- `--enable-nonroot` — Configure non-root user access during setup
+- `--enable-nonroot` — Add the user who ran `sudo` to the `dso` group (agent mode only; setup itself still needs root)
+- `--replace-config` — Replace an existing `dso.yaml` or a modified `dso-agent.service` (a backup is kept)
 
 ### Examples
 ```bash
@@ -89,7 +90,7 @@ docker dso setup --mode local
 docker dso setup --provider aws
 
 # Complete setup in one command
-docker dso setup --mode agent --provider aws --enable-nonroot
+sudo docker dso setup --mode agent --provider aws --enable-nonroot
 ```
 
 ---
@@ -125,6 +126,10 @@ docker dso bootstrap local
 ### Agent Bootstrap (Production)
 ```bash
 sudo docker dso bootstrap agent
+# Bootstrap never builds or downloads provider plugins: install them from a release
+# archive first. An existing plugin hash manifest that disagrees is left unchanged.
+# For Vault, put VAULT_TOKEN=<token> in /etc/dso/agent.env (root, 0600); no token goes in dso.yaml.
+# --enable-nonroot applies to the user who ran sudo (SUDO_USER).
 ```
 - Creates `/etc/dso/` and `/var/lib/dso/` directories
 - Generates production configuration
@@ -305,6 +310,7 @@ Opens configuration in `$EDITOR`. After saving:
 - Validates YAML syntax
 - Confirms changes are valid
 - Suggests next steps (usually `docker dso system restart`)
+- Exits 1 if the saved file fails validation
 
 **Typical workflow:**
 ```bash
@@ -482,7 +488,7 @@ docker dso up [flags] [docker compose args...]
 | `-f <file>`, `--file=<file>` | Specify the docker-compose file (default: auto-detected) |
 | `-c <path>`, `--config=<path>` | Specify the dso.yaml config path |
 
-All other flags are passed directly to `docker compose up`.
+All other flags are passed directly to `docker compose up`. `-f` may be repeated: the files are merged by `docker compose config` (the Docker CLI must be installed), and relative paths resolve against the first file's directory.
 
 #### Mode Behavior
 
@@ -616,6 +622,8 @@ docker dso compose ps
 # View logs
 docker dso compose logs -f
 ```
+
+Before `up`, only `-f`/`--file` (repeatable, merged in order), `-p`/`--project-name` and `--profile` are supported; other global flags are refused. Other subcommands receive all flags unchanged.
 
 #### Mode Compatibility
 
@@ -867,6 +875,8 @@ docker dso export -o /tmp/ci-secrets.env
 # Use in CI pipelines
 docker dso export -o .env.ci && docker compose --env-file .env.ci up
 ```
+
+The env format has no quoting, so export fails (and writes nothing) if any value contains a line break or NUL byte. Use file injection for such secrets.
 
 #### Mode Compatibility
 

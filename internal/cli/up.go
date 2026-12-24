@@ -200,7 +200,7 @@ func NewUpCmd() *cobra.Command {
 		Long:               "The 'up' command is the primary entrypoint for DSO. It performs a Docker Compose deployment with secure secret injection.\n\nIn local mode, success means every initial container of each service with dsofile:// secrets received them; delivery to containers created or recreated later is not provided.\n\nDSO defaults to Cloud Mode (requires systemd/root configuration). Local Mode is available as an optional developer add-on by running 'docker dso init' or passing '--mode=local'.",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			composeFile := ""
+			var composeFiles []string
 			flagMode := ""
 			configPath := extractConfigFromArgs(os.Args)
 			if configPath == "" {
@@ -223,13 +223,13 @@ func NewUpCmd() *cobra.Command {
 				}
 				if arg == "-f" || arg == "--file" || arg == "-cf" {
 					if i+1 < len(args) {
-						composeFile = args[i+1]
+						composeFiles = append(composeFiles, args[i+1])
 						i++ // Skip the value in the next iteration
 					}
 					continue
 				}
 				if strings.HasPrefix(arg, "--file=") || strings.HasPrefix(arg, "-cf=") {
-					composeFile = strings.TrimPrefix(strings.TrimPrefix(arg, "--file="), "-cf=")
+					composeFiles = append(composeFiles, strings.TrimPrefix(strings.TrimPrefix(arg, "--file="), "-cf="))
 					continue
 				}
 				if arg == "--config" || arg == "-c" {
@@ -251,15 +251,16 @@ func NewUpCmd() *cobra.Command {
 				dockerArgs = append(dockerArgs, arg)
 			}
 
-			if composeFile == "" {
+			if len(composeFiles) == 0 {
 				if _, err := os.Stat("docker-compose.yml"); err == nil {
-					composeFile = "docker-compose.yml"
+					composeFiles = []string{"docker-compose.yml"}
 				} else if _, err := os.Stat("docker-compose.yaml"); err == nil {
-					composeFile = "docker-compose.yaml"
+					composeFiles = []string{"docker-compose.yaml"}
 				} else {
 					return fmt.Errorf("%s", "Error: No docker-compose.yml found.")
 				}
 			}
+			composeFile := composeFiles[0] // relative paths resolve against the first file
 
 			mode, reason := detectMode(flagMode, configPath)
 
@@ -272,7 +273,7 @@ func NewUpCmd() *cobra.Command {
 				fmt.Printf("[DSO] Using provider config: %s\n", configPath)
 				fmt.Println("[DSO] ⚠️  Secrets will be fetched from external providers")
 
-				content, err := os.ReadFile(composeFile)
+				content, err := core.ReadComposeFiles(composeFiles)
 				if err != nil {
 					return fmt.Errorf("reading compose file: %w", err)
 				}
@@ -284,7 +285,7 @@ func NewUpCmd() *cobra.Command {
 				if err := checkCloudAgent(); err != nil {
 					return err
 				}
-				err = core.RunComposeUpWithEnv(composeFile, dockerArgs, configPath, dryRun)
+				err = core.RunComposeUpWithEnv(composeFiles, "", dockerArgs, configPath, dryRun)
 				if err != nil {
 					return fmt.Errorf("running up: %w", err)
 				}
@@ -335,7 +336,7 @@ func NewUpCmd() *cobra.Command {
 					return fmt.Errorf("connecting to Docker API: %w", err)
 				}
 
-				content, err := os.ReadFile(composeFile)
+				content, err := core.ReadComposeFiles(composeFiles)
 				if err != nil {
 					return fmt.Errorf("reading compose file: %w", err)
 				}

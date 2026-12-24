@@ -56,13 +56,21 @@ Examples:
 	return cmd
 }
 
+// resolveAgentSocket picks the agent socket: an explicit --agent-socket wins,
+// then DSO_SOCKET_PATH, then the flag's default.
+func resolveAgentSocket(cmd *cobra.Command, flagValue string) string {
+	if !cmd.Flags().Changed("agent-socket") {
+		if custom := os.Getenv("DSO_SOCKET_PATH"); custom != "" {
+			return custom
+		}
+	}
+	return flagValue
+}
+
 // syncCommand is the main sync command handler
 func syncCommand(cmd *cobra.Command, args []string) error {
 	// 1. Check for custom socket path in environment
-	socketPath := syncOpts.AgentSocket
-	if custom := os.Getenv("DSO_SOCKET_PATH"); custom != "" {
-		socketPath = custom
-	}
+	socketPath := resolveAgentSocket(cmd, syncOpts.AgentSocket)
 
 	// 2. Connect to agent
 	fmt.Printf("[DSO] Connecting to agent at %s...\n", socketPath)

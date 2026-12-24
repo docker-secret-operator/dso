@@ -105,4 +105,4 @@ VOLUME ["/var/run", "/etc/dso"]
 
 # Default entrypoint
 ENTRYPOINT ["docker-dso"]
-CMD ["legacy-agent"]
+CMD ["agent"]

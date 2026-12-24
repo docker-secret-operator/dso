@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/rpc"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -90,13 +89,7 @@ Examples:
   docker dso rotate db_password --timeout 60s`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			s := socket
-			if !cmd.Flags().Changed("agent-socket") {
-				if custom := os.Getenv("DSO_SOCKET_PATH"); custom != "" {
-					s = custom
-				}
-			}
-			return runRotate(cmd.OutOrStdout(), args[0], s, timeout, jsonOut)
+			return runRotate(cmd.OutOrStdout(), args[0], resolveAgentSocket(cmd, socket), timeout, jsonOut)
 		},
 	}
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "Output as JSON")
