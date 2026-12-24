@@ -187,8 +187,16 @@ func runEnvironmentChecks(ctx context.Context, mode setup.SetupMode, cfgPath str
 		}).Run(ctx).Checks
 	}
 
+	// Provider checks are keyed by type; dso.yaml keys providers by name.
+	types := map[string]string{}
+	if cfg, err := dsoConfig.LoadConfig(cfgPath); err == nil {
+		for name, prov := range cfg.Providers {
+			types[name] = prov.Type
+		}
+	}
+
 	base := setup.NewDoctor(setup.DoctorOptions{
-		Mode: mode, ConfigPath: cfgPath, Provider: providerNames[0], SocketPath: socketPath,
+		Mode: mode, ConfigPath: cfgPath, Provider: types[providerNames[0]], SocketPath: socketPath,
 		CentralDB: centralDB, CentralKeyFile: centralKeyFile, CentralKeyProvider: centralKeyProvider,
 	}).Run(ctx)
 	checks := base.Checks
@@ -202,7 +210,7 @@ func runEnvironmentChecks(ctx context.Context, mode setup.SetupMode, cfgPath str
 	// provider name is folded into Name here to keep multi-provider output
 	// distinguishable.
 	for _, name := range providerNames[1:] {
-		extra := setup.NewDoctor(setup.DoctorOptions{Mode: mode, ConfigPath: cfgPath, Provider: name}).Run(ctx)
+		extra := setup.NewDoctor(setup.DoctorOptions{Mode: mode, ConfigPath: cfgPath, Provider: types[name]}).Run(ctx)
 		for _, c := range extra.Checks {
 			if c.Category != setup.DoctorCatProvider {
 				continue

@@ -1,7 +1,6 @@
 package setup
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,11 +8,10 @@ import (
 	"testing"
 
 	"github.com/docker-secret-operator/dso/internal/bootstrap"
-	"github.com/docker-secret-operator/dso/internal/securefs"
 	"github.com/docker-secret-operator/dso/pkg/api"
 )
 
-// State-directory (DSO-DOCTOR-025 / REPAIR-STATE-001) and ledger availability
+// State-directory (DSO-DOCTOR-025) and ledger availability
 // (DSO-DOCTOR-024) tests. Temporary directories only; an injectable owner stands
 // in for root so nothing needs privileges. Root-only behaviour (a real chown to
 // root) is covered in internal/bootstrap and skips visibly there.
@@ -135,128 +133,6 @@ func populateChildren(t *testing.T, dir string) {
 		if err := os.Chmod(p, mode); err != nil {
 			t.Fatal(err)
 		}
-	}
-}
-
-func repairFor(t *testing.T, dir string, calls *[]string) (*Repair, *StateDirChecks) {
-	t.Helper()
-	sc := stateChecks(t, dir, true)
-	r := NewRepair(RepairOptions{Mode: ModeAgent, StateDir: dir})
-	r.state.lookupGID = sc.lookupGID
-	// The owner target is the test user (a non-root test cannot chown to root).
-	r.state.apply = func(p string, perm os.FileMode, _, gid int) (bool, error) {
-		*calls = append(*calls, p)
-		return bootstrapApply(p, perm, os.Getuid(), gid)
-	}
-	r.runDoctor = func(ctx context.Context) *DoctorResult {
-		return &DoctorResult{Checks: sc.run(ctx)}
-	}
-	return r, sc
-}
-
-func TestRepairState_025_OnlyTheDirectoryChanges_Idempotent(t *testing.T) {
-	dir := newStateDir(t, 0o700)
-	populateChildren(t, dir)
-	if err := os.Chmod(dir, 0o770); err != nil {
-		t.Fatal(err)
-	}
-	before := statSnapshot(t, dir)
-	var calls []string
-	r, sc := repairFor(t, dir, &calls)
-
-	doctor := &DoctorResult{Checks: sc.run(context.Background())}
-	plan := r.Plan(context.Background(), doctor)
-	if len(plan.Issues) != 1 || plan.Issues[0].ID != "REPAIR-STATE-001" || !plan.Issues[0].RequiresConfirmation {
-		t.Fatalf("plan %+v", plan.Issues)
-	}
-	res := r.Execute(context.Background(), plan, AlwaysConfirm)
-	if res.Summary.Applied != 1 || res.Summary.Failed != 0 {
-		t.Fatalf("summary %+v failed %+v", res.Summary, res.Failed)
-	}
-	if fi, _ := os.Stat(dir); fi.Mode().Perm() != 0o750 {
-		t.Fatalf("mode %04o", fi.Mode().Perm())
-	}
-	if len(calls) != 1 || calls[0] != dir {
-		t.Fatalf("apply calls %v: exactly the directory, never a child", calls)
-	}
-	after := statSnapshot(t, dir)
-	for p, b := range before {
-		if after[p] != b {
-			t.Errorf("%s was touched: %s -> %s", p, b, after[p])
-		}
-	}
-	for _, c := range res.Verification.Checks {
-		if c.ID == "DSO-DOCTOR-025" && c.Status != DoctorPass {
-			t.Fatalf("verification after repair: %+v", c)
-		}
-	}
-
-	// Second run: nothing to plan, nothing applied.
-	calls = nil
-	plan = r.Plan(context.Background(), &DoctorResult{Checks: sc.run(context.Background())})
-	if len(plan.Issues) != 0 {
-		t.Fatalf("a repaired directory still plans work: %+v", plan.Issues)
-	}
-	if err := r.state.repairStateDir(); err != nil { // forced re-apply is a no-op
-		t.Fatal(err)
-	}
-	if fi, _ := os.Stat(dir); fi.Mode().Perm() != 0o750 {
-		t.Fatalf("mode %04o after a forced second apply", fi.Mode().Perm())
-	}
-}
-
-func TestRepairState_025_DeclinedLeavesEverything(t *testing.T) {
-	dir := newStateDir(t, 0o770)
-	var calls []string
-	r, sc := repairFor(t, dir, &calls)
-	plan := r.Plan(context.Background(), &DoctorResult{Checks: sc.run(context.Background())})
-	res := r.Execute(context.Background(), plan, NeverConfirm)
-	if res.Summary.Declined != 1 || len(calls) != 0 {
-		t.Fatalf("summary %+v calls %v", res.Summary, calls)
-	}
-	if fi, _ := os.Stat(dir); fi.Mode().Perm() != 0o770 {
-		t.Fatalf("a declined repair changed the mode to %04o", fi.Mode().Perm())
-	}
-}
-
-func TestRepairState_025_SymlinkRefused(t *testing.T) {
-	real := newStateDir(t, 0o770)
-	link := filepath.Join(filepath.Dir(real), "lnk")
-	if err := os.Symlink(real, link); err != nil {
-		t.Fatal(err)
-	}
-	rs := newRepairState(link)
-	rs.lookupGID = func() (int, bool) { return os.Getgid(), true }
-	if err := rs.repairStateDir(); err == nil {
-		t.Fatal("a symlinked state directory was repaired")
-	}
-	if fi, _ := os.Stat(real); fi.Mode().Perm() != 0o770 {
-		t.Fatalf("the symlink target was changed to %04o", fi.Mode().Perm())
-	}
-}
-
-func TestRepairState_025_LedgerDirChainAcceptsTheRepairedParent(t *testing.T) {
-	if !securefs.Supported {
-		t.Skip("securefs unsupported")
-	}
-	dir := newStateDir(t, 0o700)
-	ldir := filepath.Join(dir, "ledger")
-	if err := os.Mkdir(ldir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(dir, 0o770); err != nil {
-		t.Fatal(err)
-	}
-	if securefs.CheckDirChain(ldir) == nil {
-		t.Fatal("a group-writable parent was accepted before the repair")
-	}
-	var calls []string
-	r, _ := repairFor(t, dir, &calls)
-	if err := r.state.repairStateDir(); err != nil {
-		t.Fatal(err)
-	}
-	if err := securefs.CheckDirChain(ldir); err != nil {
-		t.Fatalf("the repaired chain is refused: %v", err)
 	}
 }
 

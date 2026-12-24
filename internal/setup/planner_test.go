@@ -180,8 +180,8 @@ func TestPlanner_LocalMode_ConfigYAMLContainsModeAndProvider(t *testing.T) {
 	if !strings.Contains(plan.ConfigYAML, "mode: local") {
 		t.Errorf("ConfigYAML should contain 'mode: local', got:\n%s", plan.ConfigYAML)
 	}
-	if !strings.Contains(plan.ConfigYAML, "provider: aws") {
-		t.Errorf("ConfigYAML should contain 'provider: aws', got:\n%s", plan.ConfigYAML)
+	if !strings.Contains(plan.ConfigYAML, "type: aws") {
+		t.Errorf("ConfigYAML should contain 'type: aws', got:\n%s", plan.ConfigYAML)
 	}
 }
 

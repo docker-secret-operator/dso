@@ -28,12 +28,11 @@ func serviceSection(t *testing.T, unit string) map[string][]string {
 	return out
 }
 
-// The three writers of dso-agent.service must agree on the runtime directory.
+// The two writers of dso-agent.service must agree on the runtime directory.
 func TestAllUnitWriters_ProduceIdenticalRuntimeDirectorySettings(t *testing.T) {
 	units := map[string]string{
 		"bootstrap": bootstrap.NewSystemdManager(nil, true).GenerateServiceFile(),
 		"planner":   string(dsoServiceUnit),
-		"repair":    dsoAgentUnitContent("dso-agent"),
 	}
 	want := map[string][]string{
 		"RuntimeDirectory":         {"dso"},
@@ -67,7 +66,6 @@ func TestAllUnitWriters_ProduceIdenticalHardening(t *testing.T) {
 	units := map[string]string{
 		"bootstrap": bootstrap.NewSystemdManager(nil, true).GenerateServiceFile(),
 		"planner":   string(dsoServiceUnit),
-		"repair":    dsoAgentUnitContent("dso-agent"),
 	}
 	want := map[string][]string{}
 	for _, line := range strings.Split(strings.TrimSpace(runtimedir.HardeningDirectives), "\n") {

@@ -1,6 +1,9 @@
 package setup
 
-import "os/user"
+import (
+	"os"
+	"os/user"
+)
 
 // detectUser returns facts about the user running the current process.
 func detectUser() (UserInfo, []DetectionWarning) {
@@ -11,11 +14,17 @@ func detectUser() (UserInfo, []DetectionWarning) {
 			Message: "cannot determine current user: " + err.Error(),
 		}}
 	}
-	return UserInfo{
+	info := UserInfo{
 		Username: u.Username,
 		UID:      u.Uid,
 		GID:      u.Gid,
 		HomeDir:  u.HomeDir,
 		IsRoot:   u.Uid == "0",
-	}, nil
+	}
+	if name := os.Getenv("SUDO_USER"); info.IsRoot && name != "" {
+		if invoker, err := user.Lookup(name); err == nil && invoker.Uid != "0" {
+			info.InvokingUser = invoker.Username
+		}
+	}
+	return info, nil
 }

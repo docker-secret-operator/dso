@@ -276,7 +276,7 @@ Proposed item, not implemented:
 
 1. Exact text and fields printed by `dso doctor`, `dso status`, `dso config show` (only the command wiring, the status struct and the doctor check source were read, not executed); whether `dso config show` prints `agent.owner_id`.
 2. That `docker dso inspect` / `docker dso logs` do not read the journal (only names and Use lines were read).
-3. The agent runs as root in all installs: the repo's unit has no `User=`; other templates (bootstrap, the older `repair_service.go` unit using `/usr/local/bin/dso-agent`) differ in binary name, and I did not read the bootstrap templates. Unit name `dso-agent.service` and `ExecStart=/usr/local/bin/dso agent` are from `planner.go`.
+3. The agent runs as root in all installs: the repo's unit has no `User=`; I did not read the bootstrap templates. Unit name `dso-agent.service` and `ExecStart=/usr/local/bin/dso agent` are from `planner.go`.
 4. `sha256sum`, `stat`, `sh` exist inside the target container images; the secret directory is `/run/secrets/dso` only when the service uses the default (`spec.Path` is configurable).
 5. Behaviour of a real Docker daemon for the `docker inspect --format` / `docker ps --format` templates (written from Docker CLI knowledge, not run here).
 6. The statement that the proxy rebuilds from `dso.host_ports`-labelled running containers after restart and that traffic through it is interrupted while the agent is stopped: taken from the design document and `proxy_reconstruction.go`, not tested against a real daemon (the design document itself lists real-process and real-Docker behaviour as UNVERIFIED).

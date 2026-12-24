@@ -132,6 +132,8 @@ type UserInfo struct {
 	GID      string
 	HomeDir  string
 	IsRoot   bool // true when UID == "0"
+	// InvokingUser is the existing non-root account that ran sudo, if any.
+	InvokingUser string
 }
 
 // DockerInfo contains facts about the Docker installation.
@@ -192,6 +194,10 @@ type ExistingDSOInfo struct {
 	AgentInstalled   bool   // true when the dso binary is found in PATH
 	ServiceInstalled bool   // true when the systemd unit file exists
 	Version          string // version string; empty if undetectable
+	// UserConfigPath is ~/.dso/dso.yaml when it exists, even if a system
+	// config takes precedence in ConfigPath.
+	UserConfigPath string
+	ServiceUnit    []byte // content of the installed unit file, nil if unreadable
 }
 
 // DetectionWarning records a non-fatal problem that occurred during detection.
@@ -355,7 +361,7 @@ type SetupOptions struct {
 	// Advanced exposes extra configuration questions.
 	Advanced bool
 
-	// NonRoot enables non-root access configuration (agent mode only).
+	// NonRoot adds the user who ran sudo to the dso group (agent mode only).
 	NonRoot bool
 	// AutoDetect forces cloud provider auto-detection.
 	AutoDetect bool

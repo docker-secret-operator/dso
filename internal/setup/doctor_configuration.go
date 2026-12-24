@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -106,6 +108,17 @@ func (cc *ConfigurationChecks) checkConfigMode() DoctorCheck {
 		)
 	}
 
+	// Only root (or, outside /etc, the invoking user) may own the config: its
+	// owner can rewrite what the agent loads.
+	if uid, _, ok := statOwner(info); ok && !trustedConfigOwner(cc.configPath, uid) {
+		return failCheck(id, name, desc,
+			fmt.Sprintf("config file is owned by untrusted uid %d", uid),
+			"The file's owner can change which secrets and providers DSO uses",
+			DoctorHigh, DoctorCatConfiguration,
+			"Check the content, then: sudo chown root "+cc.configPath,
+		)
+	}
+
 	mode := info.Mode().Perm()
 	// Use a bitmask rather than numeric comparison: 0604 < 0640 numerically
 	// but grants world-read (0004). Check for any world bits (0007) or
@@ -122,4 +135,15 @@ func (cc *ConfigurationChecks) checkConfigMode() DoctorCheck {
 		fmt.Sprintf("config mode %04o is within recommended bounds", mode),
 		DoctorCatConfiguration,
 	)
+}
+
+func trustedConfigOwner(path string, uid uint32) bool {
+	if uid == 0 {
+		return true
+	}
+	if strings.HasPrefix(path, "/etc/") {
+		return false
+	}
+	id := strconv.FormatUint(uint64(uid), 10)
+	return id == strconv.Itoa(os.Geteuid()) || id == os.Getenv("SUDO_UID")
 }

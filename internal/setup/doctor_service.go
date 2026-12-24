@@ -41,18 +41,18 @@ func (sc *ServiceChecks) run(_ context.Context) []DoctorCheck {
 func (sc *ServiceChecks) checkAgentBinary() DoctorCheck {
 	const id = "DSO-DOCTOR-014"
 	const name = "DSO agent binary"
-	const desc = "DSO agent binary (dso-agent) must be present in PATH"
+	const desc = "DSO binary (dso, which runs as the agent) must be present in PATH"
 
-	if _, err := sc.lookupBinary("dso-agent"); err != nil {
+	if _, err := sc.lookupBinary("dso"); err != nil {
 		return failCheck(id, name, desc,
-			"dso-agent not found in PATH",
+			"dso not found in PATH",
 			"DSO agent binary has not been installed",
 			DoctorCritical, DoctorCatService,
-			"Install DSO agent: docker dso setup",
-			"Verify with: which dso-agent",
+			"Install DSO with scripts/install.sh",
+			"Verify with: which dso",
 		)
 	}
-	return passCheck(id, name, desc, "dso-agent binary found in PATH", DoctorCatService)
+	return passCheck(id, name, desc, "dso binary found in PATH", DoctorCatService)
 }
 
 // DSO-DOCTOR-015: systemd unit file present on disk.

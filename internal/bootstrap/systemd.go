@@ -49,6 +49,8 @@ CacheDirectory=dso
 LogsDirectory=dso
 {{RUNTIME_DIRECTORY}}
 ExecStartPre=/usr/bin/install -d -m 0755 /run/docker/plugins
+# Optional secrets for providers, e.g. VAULT_TOKEN (keep it root-owned, 0600).
+EnvironmentFile=-/etc/dso/agent.env
 ExecStart=/usr/local/bin/dso --config /etc/dso/dso.yaml agent --socket /run/dso/dso.sock --driver-socket /run/docker/plugins/dso.sock
 Restart=on-failure
 RestartSec=10
@@ -136,6 +138,16 @@ func (sm *SystemdManager) EnableService(ctx context.Context) error {
 
 	sm.logger.Info("DSO agent service enabled")
 	return nil
+}
+
+// is reports whether `systemctl <query> dso-agent.service` succeeds, for the
+// read-only is-enabled and is-active queries.
+func (sm *SystemdManager) is(ctx context.Context, query string) bool {
+	if sm.dryRun {
+		return false
+	}
+	// #nosec G204 -- fixed command; query is a constant from this package
+	return exec.CommandContext(ctx, "systemctl", query, "--quiet", "dso-agent.service").Run() == nil
 }
 
 // StartService starts the DSO agent service

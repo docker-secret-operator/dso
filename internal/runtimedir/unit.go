@@ -1,9 +1,9 @@
 package runtimedir
 
 // UnitDirectives is the single source of the systemd [Service] lines that
-// declare the runtime directory. The shipped bootstrap unit, the setup planner
-// unit and the repair unit all embed it, so the three writers of
-// dso-agent.service cannot disagree about /run/dso.
+// declare the runtime directory. The shipped bootstrap unit and the setup
+// planner unit both embed it, so the two writers of dso-agent.service cannot
+// disagree about /run/dso.
 //
 //   - RuntimeDirectory=dso / RuntimeDirectoryMode=0750: systemd creates
 //     /run/dso before ExecStart with the mode the agent enforces itself
@@ -27,8 +27,8 @@ const UnitDirectives = "RuntimeDirectory=dso\n" +
 
 // HardeningDirectives is the single source of the systemd [Service] sandboxing
 // lines that do not depend on the host filesystem layout. The shipped
-// bootstrap unit, the setup planner unit and the repair unit all embed it, so
-// the three writers of dso-agent.service cannot disagree about them.
+// bootstrap unit and the setup planner unit both embed it, so the two writers
+// of dso-agent.service cannot disagree about them.
 //
 // Each line is justified by what the agent does (see SECURITY.md, "Service
 // hardening"); none changes User=/Group= (the agent stays root: its Docker

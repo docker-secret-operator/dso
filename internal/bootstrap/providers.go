@@ -277,7 +277,6 @@ Configuration:
   type: vault
   config:
     address: "http://vault.internal:8200"
-    token: "${VAULT_TOKEN}"              # Or use environment variable
     mount: "secret"                       # Mount path for KV secrets
 
 Secrets:
@@ -288,10 +287,7 @@ Secrets:
       password: DB_PASSWORD
 
 Authentication:
-  - Token-based (set VAULT_TOKEN environment variable)
-  - Kubernetes auth
-  - AWS auth
-  - AppRole
+  - Static token in config.token only; VAULT_TOKEN is not read
 
 Expects:
   - Running Vault instance

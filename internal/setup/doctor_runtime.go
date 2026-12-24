@@ -17,7 +17,7 @@ type RuntimeChecks struct {
 func newRuntimeChecks(runtimeDir string) *RuntimeChecks {
 	return &RuntimeChecks{
 		runtimeDir: runtimeDir,
-		stat:       os.Stat,
+		stat:       os.Lstat, // a symlinked runtime directory must be seen as one
 		glob:       filepath.Glob,
 	}
 }
@@ -48,6 +48,15 @@ func (rc *RuntimeChecks) checkRuntimeDir() DoctorCheck {
 			"Runtime directory cannot be inspected",
 			DoctorCatRuntime,
 			"Check filesystem health and parent directory permissions",
+		)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || (info.IsDir() && info.Mode().Perm()&0o002 != 0) {
+		return failCheck(id, name, desc,
+			rc.runtimeDir+" is a symlink or writable by everyone",
+			"Other users could replace the agent socket or lock files",
+			DoctorHigh, DoctorCatRuntime,
+			"Inspect it: ls -ld "+rc.runtimeDir,
+			"For /run/dso: sudo docker dso repair permissions",
 		)
 	}
 	if !info.IsDir() {

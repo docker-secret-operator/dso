@@ -133,14 +133,21 @@ func (lb *LocalBootstrapper) Bootstrap(ctx context.Context, opts *BootstrapOptio
 		_ = lb.prompter.DisplayCompletionMessage(configPath, ModeLocal)
 	}
 
+	warnings := []string{
+		fmt.Sprintf("Configuration stored in user home directory: %s", configPath),
+		"This is for development/testing only",
+		"For production, use agent mode with proper permissions",
+	}
+	for _, p := range config.Providers {
+		if p.Type == ProviderVault {
+			warnings = append(warnings, vaultTokenWarning+" in the environment that runs dso")
+		}
+	}
+
 	return &BootstrapResult{
 		ConfigPath:     configPath,
 		PermissionsSet: false, // Local mode doesn't set system permissions
-		Warnings: []string{
-			fmt.Sprintf("Configuration stored in user home directory: %s", configPath),
-			"This is for development/testing only",
-			"For production, use agent mode with proper permissions",
-		},
+		Warnings:       warnings,
 	}, nil
 }
 
@@ -231,7 +238,7 @@ func (lb *LocalBootstrapper) collectConfiguration(ctx context.Context, opts *Boo
 		} else {
 			return nil, ErrConfigValidation("bootstrap", "Vault address required")
 		}
-		builder.WithVaultProvider("vault-dev", address, "${VAULT_TOKEN}")
+		builder.WithVaultProviderConfig("vault-dev", map[string]string{"address": address})
 
 	default:
 		return nil, ErrConfigValidation("bootstrap", fmt.Sprintf("unknown provider: %s", provider))

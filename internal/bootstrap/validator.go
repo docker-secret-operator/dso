@@ -142,15 +142,12 @@ func (cv *ConfigValidator) validateProviderConfig(name string, cfg *ProviderConf
 		}
 
 	case "vault":
-		// Vault requires address, token, mount in config
+		// Vault requires an address; the token may come from VAULT_TOKEN
 		if cfg.Config == nil {
 			return ErrProviderConfig("validation", "vault", "config is required for Vault provider")
 		}
 		if cfg.Config["address"] == "" {
 			return ErrProviderConfig("validation", "vault", "address is required in config")
-		}
-		if cfg.Config["token"] == "" && cfg.Config["role_id"] == "" {
-			return ErrProviderConfig("validation", "vault", "token or role_id is required in config")
 		}
 	}
 

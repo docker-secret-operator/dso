@@ -5,10 +5,8 @@ import (
 	"testing"
 )
 
-// The planner and repair unit templates declare the runtime directory with the
-// same invariant as the shipped bootstrap unit, WITHOUT changing which binary
-// they execute (the repair template's binary name is a separate, tracked
-// defect and must not be altered here).
+// The planner unit template declares the runtime directory with the
+// same invariant as the shipped bootstrap unit.
 func TestServiceUnitTemplates_DeclareTheRuntimeDirectory(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -16,7 +14,6 @@ func TestServiceUnitTemplates_DeclareTheRuntimeDirectory(t *testing.T) {
 		execLine string
 	}{
 		{"planner", string(dsoServiceUnit), "ExecStart=/usr/local/bin/dso agent\n"},
-		{"repair", dsoAgentUnitContent("dso-agent"), "ExecStart=/usr/local/bin/dso-agent\n"},
 	}
 	for _, c := range cases {
 		for _, want := range []string{

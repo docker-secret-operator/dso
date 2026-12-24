@@ -3,7 +3,6 @@ package setup
 import (
 	"context"
 	"errors"
-	"os"
 	"testing"
 )
 
@@ -214,52 +213,6 @@ func TestIntegration_AgentPlan_ContainsServiceOperations(t *testing.T) {
 	}
 }
 
-// ─── Doctor → Repair pipeline (unit-level integration) ───────────────────────
-
-func TestIntegration_Doctor_AllPassChecks_EmptyRepairPlan(t *testing.T) {
-	r := NewRepair(RepairOptions{})
-	plan := r.Plan(context.Background(), allPassDoctorResult())
-	if len(plan.Issues) != 0 {
-		t.Errorf("expected empty repair plan for all-pass Doctor result; got %d action(s)", len(plan.Issues))
-	}
-}
-
-func TestIntegration_Doctor_FailingChecks_ProducesRepairActions(t *testing.T) {
-	r := NewRepair(RepairOptions{})
-	plan := r.Plan(context.Background(), integMixedDoctorResult())
-	if len(plan.Issues) == 0 {
-		t.Error("expected repair actions for failing Doctor checks")
-	}
-}
-
-func TestIntegration_Repair_Execute_VerificationRuns(t *testing.T) {
-	verificationCalled := false
-	r := NewRepair(RepairOptions{})
-	r.runDoctor = func(_ context.Context) *DoctorResult {
-		verificationCalled = true
-		return allPassDoctorResult()
-	}
-	r.perms.chmod = func(_ string, _ os.FileMode) error { return nil }
-	r.config.mkdir = func(_ string, _ os.FileMode) error { return nil }
-	r.config.writeFile = func(_ string, _ []byte, _ os.FileMode) error { return nil }
-	r.runtime.mkdir = func(_ string, _ os.FileMode) error { return nil }
-	r.runtime.glob = func(_ string) ([]string, error) { return nil, nil }
-	r.service.writeFile = func(_ string, _ []byte, _ os.FileMode) error { return nil }
-	r.service.daemonReload = func(_ context.Context) error { return nil }
-	r.service.enable = func(_ context.Context, _ string) error { return nil }
-	r.service.start = func(_ context.Context, _ string) error { return nil }
-
-	plan := r.Plan(context.Background(), integMixedDoctorResult())
-	repairResult := r.Execute(context.Background(), plan, AlwaysConfirm)
-
-	if repairResult.Verification == nil {
-		t.Error("verification must run after Execute")
-	}
-	if !verificationCalled {
-		t.Error("runDoctor must be called for post-repair verification")
-	}
-}
-
 // ─── Emitter panic safety ─────────────────────────────────────────────────────
 
 func TestIntegration_Emitter_PanicInListener_DoesNotCrashEngine(t *testing.T) {
@@ -284,18 +237,4 @@ type countingApplier struct {
 func (c *countingApplier) Apply(ctx context.Context, plan *InstallPlan) (*Transaction, error) {
 	*c.count++
 	return c.inner.Apply(ctx, plan)
-}
-
-// integMixedDoctorResult returns a DoctorResult with some failing checks that
-// have known repair actions.
-func integMixedDoctorResult() *DoctorResult {
-	return &DoctorResult{
-		Checks: []DoctorCheck{
-			{ID: "DSO-DOCTOR-001", Category: DoctorCatDocker, Status: DoctorPass},
-			{ID: "DSO-DOCTOR-012", Category: DoctorCatRuntime, Status: DoctorFail,
-				Detail: "runtime directory missing"},
-			{ID: "DSO-DOCTOR-016", Category: DoctorCatService, Status: DoctorFail,
-				Detail: "service not enabled"},
-		},
-	}
 }

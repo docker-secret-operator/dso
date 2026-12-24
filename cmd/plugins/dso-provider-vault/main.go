@@ -40,6 +40,9 @@ func (p *VaultProvider) Init(config map[string]string) error {
 
 	vaultToken := config["token"]
 	if vaultToken == "" {
+		vaultToken = os.Getenv("VAULT_TOKEN") // keeps the token out of dso.yaml
+	}
+	if vaultToken == "" {
 		return fmt.Errorf("vault token is required")
 	}
 

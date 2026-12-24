@@ -8,7 +8,7 @@ func validatePermissions(env Environment, opts SetupOptions) []ValidationIssue {
 
 	mode := effectiveMode(env, opts)
 
-	if mode == ModeAgent && !env.User.IsRoot && !opts.NonRoot {
+	if mode == ModeAgent && !env.User.IsRoot {
 		issues = append(issues, ValidationIssue{
 			Severity: SeverityError,
 			Category: CategoryPermissions,
@@ -17,7 +17,6 @@ func validatePermissions(env Environment, opts SetupOptions) []ValidationIssue {
 			Recovery: []string{
 				"Run the setup command with sudo: sudo dso setup",
 				"Or use local mode: dso setup --mode local",
-				"Or configure rootless access: dso setup --non-root",
 			},
 		})
 	}

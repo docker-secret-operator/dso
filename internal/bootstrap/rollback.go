@@ -274,11 +274,16 @@ func (bo *BootstrapOperations) ReloadSystemdOp() (Operation, RollbackFunc) {
 
 // EnableServiceOp enables systemd service with rollback
 func (bo *BootstrapOperations) EnableServiceOp() (Operation, RollbackFunc) {
+	var wasEnabled bool
 	op := NewSimpleOperation("enable-service", func(ctx context.Context) error {
+		wasEnabled = bo.svc.is(ctx, "is-enabled")
 		return bo.svc.EnableService(ctx)
 	})
 
 	rollback := func(ctx context.Context) error {
+		if wasEnabled {
+			return nil
+		}
 		return bo.svc.DisableService(ctx)
 	}
 
@@ -289,7 +294,9 @@ func (bo *BootstrapOperations) EnableServiceOp() (Operation, RollbackFunc) {
 // Non-fatal: a start failure is logged as a warning so the transaction is not
 // rolled back (config may have no secrets yet; operator can start manually).
 func (bo *BootstrapOperations) StartServiceOp() (Operation, RollbackFunc) {
+	var wasActive bool
 	op := NewSimpleOperation("start-service", func(ctx context.Context) error {
+		wasActive = bo.svc.is(ctx, "is-active")
 		if err := bo.svc.StartService(ctx); err != nil {
 			bo.logger.Warn("Service start failed — start it manually once config is ready",
 				"error", err.Error(),
@@ -299,6 +306,10 @@ func (bo *BootstrapOperations) StartServiceOp() (Operation, RollbackFunc) {
 	})
 
 	rollback := func(ctx context.Context) error {
+		// `start` did not touch an already-running agent, so leave it running.
+		if wasActive {
+			return nil
+		}
 		return bo.svc.StopService(ctx)
 	}
 

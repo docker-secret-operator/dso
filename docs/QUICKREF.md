@@ -27,7 +27,7 @@ docker dso setup                        # Prompts for mode + provider
 docker dso setup --mode local           # Local mode, no prompts
 docker dso setup --mode agent --provider aws    # Cloud/AWS, no prompts
 docker dso setup --auto-detect          # Auto-detect cloud from instance metadata
-docker dso setup --mode agent --provider aws --enable-nonroot  # Also add user to dso group
+sudo docker dso setup --mode agent --provider aws --enable-nonroot  # Also add your user to dso group
 
 # ── Advanced: Lower-level alternative (if you need manual control) ──────
 docker dso bootstrap local              # Init local dirs (no root required)

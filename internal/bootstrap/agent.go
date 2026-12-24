@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/user"
+	"strconv"
 
 	"gopkg.in/yaml.v3"
 )
@@ -22,6 +24,10 @@ func safeString(m map[string]interface{}, key string) (string, error) {
 	}
 	return s, nil
 }
+
+// vaultTokenWarning tells the operator where the token goes: generated configs
+// carry none, and the Vault plugin reads VAULT_TOKEN.
+const vaultTokenWarning = "Vault secrets need VAULT_TOKEN"
 
 // AgentBootstrapper handles agent mode (cloud/production) bootstrap
 type AgentBootstrapper struct {
@@ -149,32 +155,27 @@ func (ab *AgentBootstrapper) Bootstrap(ctx context.Context, opts *BootstrapOptio
 		return nil, ErrRollback("bootstrap", "transaction_execution", err)
 	}
 
-	// Step 8a: Install required provider plugins
+	// Step 8a: Verify required provider plugins
+	warnings := []string{}
 	requiredProviders := GetRequiredProviders(builder.GetProviders())
+	for _, p := range requiredProviders {
+		if p == ProviderVault {
+			warnings = append(warnings, vaultTokenWarning+": put VAULT_TOKEN=<token> in /etc/dso/agent.env (root, 0600), then: sudo systemctl restart dso-agent")
+		}
+	}
 	if len(requiredProviders) > 0 {
 		ab.logger.Info("Installing provider plugins", "providers", requiredProviders)
 		pluginInstaller := NewProviderPluginInstaller(ab.logger, opts.DryRun)
 		if err := pluginInstaller.InstallProviderPlugins(ctx, requiredProviders); err != nil {
-			ab.logger.Warn("Provider plugin installation failed, continuing anyway",
+			ab.logger.Warn("Provider plugin verification failed, continuing anyway",
 				"error", err.Error())
-			// Don't fail bootstrap if plugin installation fails
-			// User can install manually later with docker dso system setup
+			// Not fatal: the agent refuses unverified plugins by itself.
+			warnings = append(warnings, fmt.Sprintf("Provider plugins: %v", err))
 		}
 	}
 
 	// Step 9: Configure non-root access if requested
-	warnings := []string{}
-	if opts.EnableNonRootAccess && currentUser.UID != 0 {
-		ab.logger.Info("Configuring non-root access for user", "uid", currentUser.UID, "username", currentUser.Username)
-		if err := ab.perm.ConfigureNonRootAccess(currentUser.UID); err != nil {
-			ab.logger.Warn("Non-root access configuration had issues", "error", err.Error())
-			warnings = append(warnings, fmt.Sprintf("Non-root access setup: %v", err))
-		} else {
-			warnings = append(warnings, fmt.Sprintf("User %s configured for non-root access - log out and log back in to apply group changes", currentUser.Username))
-		}
-	} else if !opts.EnableNonRootAccess && currentUser.UID != 0 {
-		warnings = append(warnings, fmt.Sprintf("To enable non-root CLI access for %s, run: sudo docker dso bootstrap agent --enable-nonroot", currentUser.Username))
-	}
+	warnings = append(warnings, ab.nonRootAccess(opts.EnableNonRootAccess, os.Geteuid(), os.Getenv("SUDO_USER"))...)
 
 	// Step 10: Add next steps for configuration
 	warnings = append(warnings, "🔧 NEXT STEPS:")
@@ -199,6 +200,42 @@ func (ab *AgentBootstrapper) Bootstrap(ctx context.Context, opts *BootstrapOptio
 		PermissionsSet: true,
 		Warnings:       warnings,
 	}, nil
+}
+
+// lookupUserByName is replaced in tests.
+var lookupUserByName = user.Lookup
+
+// nonRootAccess grants CLI access to the human who invoked bootstrap: under
+// sudo the process user is root, so that is SUDO_USER.
+func (ab *AgentBootstrapper) nonRootAccess(enable bool, euid int, sudoUser string) []string {
+	uid, name := euid, ""
+	lookup := func() (*user.User, error) { return user.LookupId(strconv.Itoa(euid)) }
+	if euid == 0 && sudoUser != "" {
+		lookup = func() (*user.User, error) { return lookupUserByName(sudoUser) }
+	}
+	if u, err := lookup(); err == nil {
+		if id, err := strconv.Atoi(u.Uid); err == nil {
+			uid, name = id, u.Username
+		}
+	}
+
+	if uid == 0 || name == "" {
+		if !enable {
+			return nil
+		}
+		ab.logger.Warn("Non-root access requested but no invoking non-root user found", "sudo_user", sudoUser)
+		return []string{"--enable-nonroot did nothing: no invoking non-root user found (SUDO_USER). Run it with sudo from that user's account, or: sudo usermod -aG dso,docker <user>"}
+	}
+	if !enable {
+		return []string{fmt.Sprintf("To enable non-root CLI access for %s, run: sudo docker dso bootstrap agent --enable-nonroot", name)}
+	}
+
+	ab.logger.Info("Configuring non-root access for user", "uid", uid, "username", name)
+	if err := ab.perm.ConfigureNonRootAccess(uid); err != nil {
+		ab.logger.Warn("Non-root access configuration had issues", "error", err.Error())
+		return []string{fmt.Sprintf("Non-root access setup: %v", err)}
+	}
+	return []string{fmt.Sprintf("User %s configured for non-root access - log out and log back in to apply group changes", name)}
 }
 
 // collectConfiguration gathers configuration from user or arguments
@@ -287,7 +324,7 @@ func (ab *AgentBootstrapper) collectConfiguration(ctx context.Context, opts *Boo
 		if err != nil {
 			return nil, ErrConfigValidation("bootstrap", err.Error())
 		}
-		builder.WithVaultProvider(name, address, "${VAULT_TOKEN}")
+		builder.WithVaultProviderConfig(name, map[string]string{"address": address})
 	default:
 		return nil, ErrConfigValidation("bootstrap", fmt.Sprintf("unknown provider: %s", provider))
 	}

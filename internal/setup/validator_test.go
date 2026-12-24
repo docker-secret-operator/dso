@@ -116,7 +116,7 @@ func TestValidator_Validate_AgentModeNoRoot_Invalid(t *testing.T) {
 	}
 }
 
-func TestValidator_Validate_AgentModeNonRootFlag_Valid(t *testing.T) {
+func TestValidator_Validate_AgentModeNonRootFlag_StillNeedsRoot(t *testing.T) {
 	v := newMockValidator(noopValidatorConfig())
 	env := healthyLocalEnv()
 	env.Systemd = SystemdInfo{Available: true}
@@ -125,8 +125,8 @@ func TestValidator_Validate_AgentModeNonRootFlag_Valid(t *testing.T) {
 
 	result, _ := v.Validate(context.Background(), env, SetupOptions{Mode: ModeAgent, NonRoot: true})
 
-	if !result.Valid {
-		t.Errorf("expected Valid=true with NonRoot=true, got issues: %v", result.Errors())
+	if !hasCode(result, SeverityError, CodeAgentModeRequiresRoot) {
+		t.Errorf("--enable-nonroot must not skip the root requirement, got: %v", result.Issues)
 	}
 }
 

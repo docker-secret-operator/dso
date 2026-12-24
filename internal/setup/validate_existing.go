@@ -26,6 +26,15 @@ func validateExisting(env Environment, opts SetupOptions) []ValidationIssue {
 		})
 	}
 
+	if existing.UserConfigPath != "" && existing.UserConfigPath != existing.ConfigPath {
+		issues = append(issues, ValidationIssue{
+			Severity: SeverityInfo,
+			Category: CategoryConfiguration,
+			Code:     CodeExistingInstallationFound,
+			Message:  fmt.Sprintf("DSO configuration found at %s", existing.UserConfigPath),
+		})
+	}
+
 	if existing.ServiceInstalled && !existing.AgentInstalled {
 		issues = append(issues, ValidationIssue{
 			Severity: SeverityWarning,

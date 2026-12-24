@@ -110,8 +110,6 @@ The setup engine runs through five stages automatically:
      docker dso status
 ```
 
-> **Tip:** Run `docker dso setup --dry-run` to preview the plan without writing any files.
-
 ### Step 2b — Initialize the Vault
 
 ```bash
@@ -184,9 +182,8 @@ DSO reads your `docker-compose.yml`, resolves all `dso://` and `dsofile://` refe
 # 1. Install
 curl -fsSL https://raw.githubusercontent.com/docker-secret-operator/dso/main/scripts/install.sh | bash
 
-# 2. Run setup (preview first if you like)
-docker dso setup --mode local --dry-run   # see what will happen
-docker dso setup --mode local             # apply it
+# 2. Run setup
+docker dso setup --mode local
 
 # 3. Run doctor to confirm setup is healthy
 docker dso doctor
@@ -223,23 +220,19 @@ docker dso setup
 Or with flags to skip interactive prompts:
 
 ```bash
-# Auto-detect your cloud provider (AWS/Azure/Huawei from instance metadata)
+# Auto-detect your cloud provider (AWS/Azure from instance metadata)
 docker dso setup --auto-detect
 
 # Specify provider directly
 docker dso setup --mode agent --provider aws
 docker dso setup --mode agent --provider azure
 docker dso setup --mode agent --provider vault
-docker dso setup --mode agent --provider huawei
 
-# Add non-root access so your user can run docker dso commands without sudo
-docker dso setup --mode agent --provider aws --enable-nonroot
-
-# Preview the plan without writing anything
-docker dso setup --mode agent --provider aws --dry-run
+# Also add your user (the one running sudo) to the dso group
+sudo docker dso setup --mode agent --provider aws --enable-nonroot
 ```
 
-> **Note:** If you run `docker dso setup` as a non-root user and it detects agent mode is needed, it automatically re-executes itself via `sudo`.
+> **Note:** Agent mode requires root: run `sudo docker dso setup`. An existing `dso.yaml` or a modified `dso-agent.service` is replaced only with `--replace-config` (a backup is kept).
 
 **What the setup engine does (agent mode):**
 
@@ -429,13 +422,10 @@ In cloud mode, secrets are injected from the provider — **no `dso://` URIs nee
 # 1. Install (system-wide, with sudo)
 curl -fsSL https://raw.githubusercontent.com/docker-secret-operator/dso/main/scripts/install.sh | sudo bash
 
-# 2. Preview the setup plan before committing
-docker dso setup --dry-run
+# 2. Run setup (auto-detects provider if on cloud VM)
+sudo docker dso setup
 
-# 3. Run setup (auto-detects provider if on cloud VM, else prompts)
-docker dso setup
-
-# 4. Validate the installation
+# 3. Validate the installation
 docker dso doctor
 
 # 5. Edit /etc/dso/dso.yaml to add your secrets
