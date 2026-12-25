@@ -40,7 +40,8 @@ func InspectIncident(path string) (open *IncidentInfo, lastAck *LastAckInfo, err
 	}
 
 	if m.Incident != nil && m.Incident.State == incOpen {
-		open = &IncidentInfo{ID: m.Incident.ID, Lifecycle: m.Incident.Lifecycle, Severity: m.Incident.Severity, Reason: m.Incident.Reason}
+		open = &IncidentInfo{ID: m.Incident.ID, Lifecycle: m.Lifecycle.ID, // the one ack must name, not the one the incident began in
+			Severity: m.Incident.Severity, Reason: m.Incident.Reason}
 	}
 	if m.LastAck != nil {
 		lastAck = &LastAckInfo{Incident: m.LastAck.Incident, Lifecycle: m.LastAck.Lifecycle, Reason: m.LastAck.Reason, Severity: m.LastAck.Severity}

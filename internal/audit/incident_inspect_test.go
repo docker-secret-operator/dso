@@ -80,3 +80,17 @@ func TestInspectIncident_NeverTakesTheExclusiveLock(t *testing.T) {
 	}
 	requireUnchanged(t, dir, before)
 }
+
+// After a restart the incident began in an older writer lifecycle than the one 'audit ack' must name. What
+// inspection reports has to be accepted by acknowledgment, or the operator cannot clear a crash.
+func TestInspectIncident_IDsAreAcknowledgeableAfterARestart(t *testing.T) {
+	_, p, _ := openIncident(t)
+	d := plainOpen(t, p)
+	must(t, d.Close())
+	open, _, err := InspectIncident(p)
+	must(t, err)
+	if open == nil {
+		t.Fatal("no open incident")
+	}
+	must(t, acknowledgeIncident(p, open.ID, open.Lifecycle, asRoot))
+}
