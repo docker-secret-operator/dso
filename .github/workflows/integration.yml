@@ -63,6 +63,14 @@ jobs:
       - name: Provision designated test environment
         run: sudo env DSO_BOOTSTRAP_DISPOSABLE_VM=yes GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ./scripts/integration/bootstrap-test-vm.sh --ci-ephemeral
 
+      # `docker dso inject` records each delivery in the ledger at the agent's default path and refuses
+      # without one. Only on this disposable runner.
+      - name: Initialize the audit ledger
+        run: |
+          sudo install -d -m 0750 /var/lib/dso /var/lib/dso/state
+          sudo -H env "PATH=$PATH" GOFLAGS=-buildvcs=false \
+            go run ./cmd/dso audit init --ledger /var/lib/dso/state/audit.jsonl --confirm-new-installation --schema-v2
+
       - name: Run S1-S3
         env:
           DSO_IT_ARTIFACTS: artifacts/it

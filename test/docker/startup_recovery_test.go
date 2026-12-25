@@ -16,10 +16,12 @@ package docker
 // the behaviour against a real daemon, real events and a real proxy.
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/docker-secret-operator/dso/internal/audit"
 	"github.com/docker-secret-operator/dso/test/dockerguard"
 	"github.com/docker-secret-operator/dso/test/harness"
 )
@@ -102,6 +104,28 @@ func testCandidateNeverRouted(t *testing.T, sess *dockerguard.Session, arts cras
 	}
 }
 
+// acknowledgeCrash does what the operator does after an agent died uncleanly. Without it the restarted
+// agent stays restricted and polls nothing, so the refusals under test would never be reached. Opening the
+// ledger records the incident without running any recovery, which leaves the journal as the crash left it.
+func acknowledgeCrash(t *testing.T, stateDir string) {
+	t.Helper()
+	ledger := filepath.Join(stateDir, "audit.jsonl")
+	sink, err := audit.OpenDurable(ledger)
+	if err != nil {
+		t.Fatalf("opening the ledger after the crash: %v", err)
+	}
+	if err := sink.Close(); err != nil {
+		t.Fatalf("closing the ledger: %v", err)
+	}
+	open, _, err := audit.InspectIncident(ledger)
+	if err != nil || open == nil {
+		t.Fatalf("the crash left no incident to acknowledge: %+v %v", open, err)
+	}
+	if err := audit.AcknowledgeIncident(ledger, open.ID, open.Lifecycle); err != nil {
+		t.Fatalf("acknowledging the crash: %v", err)
+	}
+}
+
 // 3.3. A signal rotation died with the first of two secret files replaced (genuinely
 // partial publication). The Vault stub still serves the NEW secrets, so a fresh agent's
 // first poll WOULD dispatch a rotation. It must be refused: files stay exactly as the
@@ -119,6 +143,7 @@ func testNoCompetingSignalRotation(t *testing.T, sess *dockerguard.Session, arts
 	filesAtCrash, reloadsAtCrash := c.signalEvidence()
 
 	// NOT disarmed: the new secrets stay visible to the restarted agent.
+	acknowledgeCrash(t, c.root.State)
 	a2 := c.startAgent("", 0)
 	c.waitReady(a2)
 	waitFor(t, "the first poll to be refused", 60*time.Second, func() bool {
@@ -158,6 +183,7 @@ func testCorruptJournalBlocksRotation(t *testing.T, sess *dockerguard.Session, a
 	if _, err := harness.CorruptJournal(c.root.State); err != nil {
 		t.Fatal(err)
 	}
+	acknowledgeCrash(t, c.root.State)
 	a2 := c.startAgent("", 0) // secret still armed
 	c.waitReady(a2)
 	waitFor(t, "the first poll to be refused", 60*time.Second, func() bool {
