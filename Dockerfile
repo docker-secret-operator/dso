@@ -1,5 +1,5 @@
 # Build Stage
-FROM golang:1.26.11-alpine AS builder
+FROM golang:1.26.12-alpine AS builder
 
 # [M0-05] A shipped image must never contain the test-only `dsofault` crash hook.
 # Reset every source of inherited Go build flags (an undeclared --build-arg cannot
