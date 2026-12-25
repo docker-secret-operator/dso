@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/docker-secret-operator/dso/internal/audit"
 	"github.com/docker-secret-operator/dso/internal/cli"
 	"github.com/docker-secret-operator/dso/test/dockerguard"
 	"github.com/docker/docker/api/types/container"
@@ -94,6 +95,9 @@ func injRun(t *testing.T, value string, args ...string) (string, error) {
 	cmd.SilenceUsage, cmd.SilenceErrors = true, true
 	cmd.SetArgs(append(args, "--value-stdin"))
 	runErr := cmd.Execute()
+	// The command installs its audit writer process-wide and exits without removing it. Here the process lives
+	// on, and the closed writer would refuse every later in-process rotation.
+	audit.SetDurable(nil)
 	if runErr != nil {
 		eb.WriteString(runErr.Error())
 	}
