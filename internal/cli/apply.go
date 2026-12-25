@@ -115,6 +115,14 @@ func applyCommand(cmd *cobra.Command, args []string) error {
 	// 8. Display results
 	displayApplyResult(result)
 
+	return applyOutcome(result)
+}
+
+// applyOutcome turns a result with failures into a non-zero exit.
+func applyOutcome(result *ApplyResult) error {
+	if !result.Succeeded {
+		return fmt.Errorf("apply failed: %d secret(s) were not applied", len(result.FailedSecrets))
+	}
 	return nil
 }
 
@@ -162,6 +170,14 @@ func verifyProviderConnectivity(cfg *config.Config, provName string) error {
 
 	resp, err := client.CheckProviderConnectivity(req)
 	if err != nil {
+		// The live check is root-only on the agent (PE-11): it loads a
+		// provider of the caller's choosing inside the root process. A
+		// non-root dso-group caller falls back to the type-only check, the
+		// same way an unreachable agent does.
+		if strings.Contains(err.Error(), "permission denied") {
+			fmt.Println("[DSO]   (live connectivity check requires root — validated provider type only)")
+			return nil
+		}
 		return fmt.Errorf("connectivity check request failed: %w", err)
 	}
 	if !resp.Reachable {
@@ -255,77 +271,24 @@ func executeApplyPlan(cfg *config.Config, plan *ApplyPlan) (*ApplyResult, error)
 		socketPath = custom
 	}
 
-	// Try agent communication first
-	result := &ApplyResult{
-		Duration:      0,
-		Succeeded:     false,
-		FailedSecrets: make([]string, 0),
+	result := &ApplyResult{FailedSecrets: make([]string, 0)}
+
+	// Only the agent can apply: there is no client-side fallback, so a failed
+	// or timed-out request is never reported as success.
+	resp, err := triggerAgentSync(socketPath, applyOpts.Timeout)
+	if err != nil {
+		result.Duration = time.Since(startTime)
+		result.ErrorMessage = err.Error()
+		return result, fmt.Errorf("the agent did not confirm the apply: %w", err)
 	}
-
-	// Attempt to trigger reconciliation via the agent's real RPC.
-	if resp, err := triggerAgentSync(socketPath, applyOpts.Timeout); err == nil {
-		result.SecretsUpdated = resp.SecretsRotated
-		result.ContainersInjected = resp.SecretsRotated // one rotation per secret's containers, at minimum
-		for _, r := range resp.Results {
-			if r.Error != "" {
-				result.FailedSecrets = append(result.FailedSecrets, fmt.Sprintf("%s: %s", r.Secret, r.Error))
-			}
+	result.SecretsUpdated = resp.SecretsRotated
+	result.ContainersInjected = resp.SecretsRotated // one rotation per secret's containers, at minimum
+	for _, r := range resp.Results {
+		if r.Error != "" {
+			result.FailedSecrets = append(result.FailedSecrets, fmt.Sprintf("%s: %s", r.Secret, r.Error))
 		}
-		result.Succeeded = len(result.FailedSecrets) == 0
-	} else {
-		// Agent not available, try direct reconciliation
-		fmt.Printf("[DSO] Agent not available, attempting direct reconciliation (%v)\n", err)
-
-		// Create Docker client
-		dockerClient, err := client.NewClientWithOpts(
-			client.FromEnv,
-			client.WithAPIVersionNegotiation(),
-		)
-		if err != nil {
-			result.ErrorMessage = fmt.Sprintf("Failed to connect to Docker: %v", err)
-			return result, fmt.Errorf("docker connection failed: %w", err)
-		}
-		defer func() { _ = dockerClient.Close() }()
-
-		// Create agent client
-		agentClient, err := injector.NewAgentClient(socketPath)
-		if err != nil {
-			result.ErrorMessage = fmt.Sprintf("Failed to connect to agent: %v", err)
-			return result, fmt.Errorf("agent connection failed: %w", err)
-		}
-
-		// Execute injection for each secret
-		successCount := 0
-		for _, secret := range cfg.Secrets {
-			provider, exists := cfg.Providers[secret.Provider]
-			if !exists {
-				result.FailedSecrets = append(result.FailedSecrets, secret.Name)
-				logger.Warn("provider not found for secret",
-					zap.String("secret", secret.Name),
-					zap.String("provider", secret.Provider))
-				continue
-			}
-
-			// Fetch secret from provider
-			data, err := agentClient.FetchSecret(secret.Provider, provider.Config, secret.Name)
-			if err != nil {
-				result.FailedSecrets = append(result.FailedSecrets, secret.Name)
-				logger.Error("failed to fetch secret",
-					zap.String("secret", secret.Name),
-					zap.Error(err))
-				continue
-			}
-
-			successCount++
-			logger.Info("secret fetched successfully",
-				zap.String("secret", secret.Name),
-				zap.Int("fields", len(data)))
-		}
-
-		result.SecretsUpdated = successCount
-		result.ContainersInjected = successCount
-		result.Succeeded = len(result.FailedSecrets) == 0
 	}
+	result.Succeeded = len(result.FailedSecrets) == 0
 
 	result.Duration = time.Since(startTime)
 	return result, nil

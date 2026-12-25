@@ -27,7 +27,7 @@ docker dso setup                        # Prompts for mode + provider
 docker dso setup --mode local           # Local mode, no prompts
 docker dso setup --mode agent --provider aws    # Cloud/AWS, no prompts
 docker dso setup --auto-detect          # Auto-detect cloud from instance metadata
-docker dso setup --mode agent --provider aws --enable-nonroot  # Also add user to dso group
+sudo docker dso setup --mode agent --provider aws --enable-nonroot  # Also add your user to dso group
 
 # ── Advanced: Lower-level alternative (if you need manual control) ──────
 docker dso bootstrap local              # Init local dirs (no root required)
@@ -270,11 +270,10 @@ mode: agent
 providers:
   vault:
     type: vault
-    address: https://vault.example.com:8200
-    auth:
-      method: token
-      token_env: VAULT_TOKEN
-    mount_path: secret/data
+    config:
+      address: https://vault.example.com:8200   # https required for non-loopback hosts
+      token: s.xxxxxxxxxxxxx                    # literal value; no ${VAR} expansion
+      mount: secret
 
 defaults:
   inject:
@@ -322,8 +321,8 @@ No special environment variables required.
 ### Agent Mode (Production)
 
 ```bash
-# Required for token-based auth
-export VAULT_TOKEN="s.xxxxxxxxxxxxx"
+# Vault: the token is read from providers.<name>.config.token in dso.yaml,
+# not from the VAULT_TOKEN environment variable.
 
 # For AWS (optional - uses IAM role by default)
 export AWS_REGION="us-east-1"
@@ -355,10 +354,11 @@ export HUAWEI_PROJECT_ID="project-id"
 
 ```bash
 # Directory permissions
-/etc/dso/               → root:dso, 0755 (readable by all)
-/var/lib/dso/          → root:dso, 0770 (read/write by group)
+/etc/dso/               → root:dso, 0750 (group read/traverse only; editing config needs sudo; fix old 0775 installs with `sudo docker dso repair permissions`)
+/var/lib/dso/          → root:dso, 0750 (group read-only; only the agent writes)
+/var/lib/dso/ledger/   → root, 0700 (created by the agent's ledger key provider; ledger.key 0400)
 /var/log/dso/          → root:dso, 0770 (read/write by group)
-/run/dso/              → root:dso, 0775 (sockets)
+/run/dso/              → root:dso, 0750 (sockets; group may traverse, never write)
 
 # Non-root access setup
 sudo usermod -aG dso $USER

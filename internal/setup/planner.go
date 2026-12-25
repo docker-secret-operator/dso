@@ -1,12 +1,18 @@
 package setup
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/docker-secret-operator/dso/internal/bootstrap"
+	"github.com/docker-secret-operator/dso/internal/runtimedir"
+	dsoConfig "github.com/docker-secret-operator/dso/pkg/config"
 )
 
 // Planner generates an InstallPlan from environment facts, validation results,
@@ -43,11 +49,27 @@ func (p *Planner) Plan(_ context.Context, env *Environment, vr *ValidationResult
 	ctr := &opCounter{}
 
 	p.planDirectories(plan, env, mode, ctr)
-	p.planConfigFile(plan, env, mode, provider, vr, ctr)
+	if err := p.planConfigFile(plan, env, mode, provider, vr, ctr, opts.ReplaceExistingConfig); err != nil {
+		return nil, err
+	}
 
 	if mode == ModeAgent {
-		p.planService(plan, ctr)
+		if err := p.planService(plan, env, ctr, opts.ReplaceExistingConfig); err != nil {
+			return nil, err
+		}
 		p.planDockerGroup(plan, env, ctr)
+	}
+	if opts.NonRoot {
+		if mode != ModeAgent || env.User.InvokingUser == "" {
+			return nil, fmt.Errorf("--enable-nonroot adds the user who ran sudo to the dso group: " +
+				"it needs agent mode and 'sudo docker dso setup' run from that user's account")
+		}
+		plan.Groups = append(plan.Groups, GroupChange{
+			ID:        ctr.nextGroup(),
+			Name:      "dso",
+			Operation: "add-member",
+			Users:     []string{env.User.InvokingUser},
+		})
 	}
 
 	plan.Summary = computeSummary(plan)
@@ -77,16 +99,29 @@ func (p *Planner) planConfigFile(
 	provider string,
 	vr *ValidationResult,
 	ctr *opCounter,
-) {
+	replaceExisting bool,
+) error {
 	configDir := configDirectory(env, mode)
 	configPath := filepath.Join(configDir, "dso.yaml")
 
 	operation := "create"
 	if isUpgrade(vr, configPath) {
 		operation = "modify"
+		// The generated file is a minimal stub (mode and provider only). Writing it over an
+		// existing configuration silently destroys provider settings, secret mappings and
+		// agent.owner_id, and losing the owner id orphans every container the agent created.
+		// Replace only on the operator's explicit opt-in, and back the old file up first.
+		if !replaceExisting {
+			return fmt.Errorf("a DSO configuration already exists at %s and setup will not replace it: "+
+				"re-run with --replace-config to replace it (the existing file is backed up first), "+
+				"or edit it in place", configPath)
+		}
 	}
 
-	yaml := renderConfigYAML(mode, provider)
+	yaml := renderConfigYAML(mode, provider, configDir)
+	if _, err := dsoConfig.ParseAndValidate([]byte(yaml)); err != nil {
+		return fmt.Errorf("cannot generate a configuration for provider %q: %w", provider, err)
+	}
 	plan.ConfigYAML = yaml
 
 	plan.Files = append(plan.Files, FileChange{
@@ -96,7 +131,10 @@ func (p *Planner) planConfigFile(
 		Mode:      configFileMode(mode),
 		Owner:     configDirOwner(mode),
 		Operation: operation,
+		// Only a replacement of an existing file (which needed the opt-in) is backed up.
+		BackupExisting: operation == "modify",
 	})
+	return nil
 }
 
 // ─── Service planning ─────────────────────────────────────────────────────────
@@ -106,7 +144,7 @@ const (
 	dsoServicePath = "/etc/systemd/system/" + dsoServiceName
 )
 
-var dsoServiceUnit = []byte(`[Unit]
+var dsoServiceUnit = []byte(strings.Replace(strings.Replace(`[Unit]
 Description=Docker Secret Operator Agent
 Documentation=https://github.com/docker-secret-operator/dso
 After=network.target docker.service
@@ -114,22 +152,41 @@ Requires=docker.service
 
 [Service]
 Type=simple
+# Optional secrets for providers, e.g. VAULT_TOKEN (keep it root-owned, 0600).
+EnvironmentFile=-/etc/dso/agent.env
 ExecStart=/usr/local/bin/dso agent
+# /run/dso is root:dso 0750. The agent also enforces this itself on every start;
+# these directives only make systemd create it with the right mode first
+# (shared with the bootstrap and repair units: runtimedir.UnitDirectives).
+{{RUNTIME_DIRECTORY}}
 Restart=on-failure
 RestartSec=5s
+# Shared sandbox directives (runtimedir.HardeningDirectives).
+{{HARDENING}}
 
 [Install]
 WantedBy=multi-user.target
-`)
+`, "{{RUNTIME_DIRECTORY}}\n", runtimedir.UnitDirectives, 1), "{{HARDENING}}\n", runtimedir.HardeningDirectives, 1))
 
-func (p *Planner) planService(plan *InstallPlan, ctr *opCounter) {
+func (p *Planner) planService(plan *InstallPlan, env *Environment, ctr *opCounter, replaceExisting bool) error {
+	operation := "create"
+	if env.ExistingDSO.ServiceInstalled {
+		operation = "modify"
+		// An installed unit may carry operator changes, so replacing a different
+		// one needs the same opt-in as the configuration.
+		if !replaceExisting && !bytes.Equal(env.ExistingDSO.ServiceUnit, dsoServiceUnit) {
+			return fmt.Errorf("a different %s already exists and setup will not replace it: "+
+				"re-run with --replace-config to replace it (the existing file is backed up first)", dsoServicePath)
+		}
+	}
 	plan.Files = append(plan.Files, FileChange{
-		ID:        ctr.nextFile(),
-		Path:      dsoServicePath,
-		Content:   dsoServiceUnit,
-		Mode:      0644,
-		Owner:     "root:root",
-		Operation: "create",
+		ID:             ctr.nextFile(),
+		Path:           dsoServicePath,
+		Content:        dsoServiceUnit,
+		Mode:           0644,
+		Owner:          "root:root",
+		Operation:      operation,
+		BackupExisting: operation == "modify" && !bytes.Equal(env.ExistingDSO.ServiceUnit, dsoServiceUnit),
 	})
 	plan.Services = append(plan.Services,
 		ServiceChange{
@@ -143,6 +200,7 @@ func (p *Planner) planService(plan *InstallPlan, ctr *opCounter) {
 			Operation: "start",
 		},
 	)
+	return nil
 }
 
 // ─── Group planning ───────────────────────────────────────────────────────────
@@ -214,7 +272,7 @@ func configDirectory(env *Environment, mode SetupMode) string {
 
 func configDirMode(mode SetupMode) os.FileMode {
 	if mode == ModeAgent {
-		return 0750
+		return bootstrap.EtcDirMode // the one contract: root:dso 0750 (bootstrap and repair agree)
 	}
 	return 0700
 }
@@ -271,16 +329,21 @@ func containsPath(msg, path string) bool {
 	return true
 }
 
-// renderConfigYAML produces the DSO configuration content for the given mode
-// and provider. This is a minimal schema; Phase 6 will expand it with full
-// provider-specific fields sourced from user input.
-func renderConfigYAML(mode SetupMode, provider string) string {
+// renderConfigYAML produces a minimal configuration in the loader's schema.
+// "local" is not a provider type: local setups get a file provider.
+func renderConfigYAML(mode SetupMode, provider, configDir string) string {
+	body := "    type: " + provider + "\n"
+	if provider == "local" {
+		body = "    type: file\n    config:\n      path: " + strconv.Quote(filepath.Join(configDir, "secrets")) + "\n"
+	}
 	return fmt.Sprintf(`# DSO configuration — generated by dso setup
 # Edit this file or re-run: dso setup
 version: "1"
-mode: %s
-provider: %s
-`, mode, provider)
+runtime:
+  mode: %s
+providers:
+  %s:
+%s`, mode, provider, body)
 }
 
 func generatePlanID() string {

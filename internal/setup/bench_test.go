@@ -130,16 +130,6 @@ func BenchmarkEngine_Setup_DryRun(b *testing.B) {
 	}
 }
 
-func BenchmarkDoctor_Plan_AllPass(b *testing.B) {
-	r := NewRepair(RepairOptions{})
-	result := allPassDoctorResult()
-	ctx := context.Background()
-	b.ResetTimer()
-	for range b.N {
-		_ = r.Plan(ctx, result)
-	}
-}
-
 func BenchmarkContainsPath(b *testing.B) {
 	msg := "DSO configuration found at /etc/dso/dso.yaml — setup will upgrade"
 	path := "/etc/dso/dso.yaml"

@@ -12,25 +12,28 @@ const (
 func detectExistingDSO(cfg DetectorConfig) (ExistingDSOInfo, []DetectionWarning) {
 	info := ExistingDSOInfo{}
 
-	// System config (preferred location).
+	// Both configs are checked: setup may write either one, so a system config
+	// must not hide an existing user config.
+	if home := homeDir(cfg); home != "" {
+		userConfig := filepath.Join(home, ".dso", "dso.yaml")
+		if _, err := cfg.Stat(userConfig); err == nil {
+			info.Installed = true
+			info.ConfigPath = userConfig
+			info.UserConfigPath = userConfig
+		}
+	}
 	if _, err := cfg.Stat(dsoSystemConfig); err == nil {
 		info.Installed = true
 		info.ConfigPath = dsoSystemConfig
-	} else {
-		// User-local fallback (~/.dso/dso.yaml).
-		if home := homeDir(cfg); home != "" {
-			userConfig := filepath.Join(home, ".dso", "dso.yaml")
-			if _, err := cfg.Stat(userConfig); err == nil {
-				info.Installed = true
-				info.ConfigPath = userConfig
-			}
-		}
 	}
 
 	// Systemd service unit.
 	if _, err := cfg.Stat(dsoSystemService); err == nil {
 		info.Installed = true
 		info.ServiceInstalled = true
+		if unit, err := cfg.ReadFile(dsoSystemService); err == nil {
+			info.ServiceUnit = unit
+		}
 	}
 
 	// DSO agent binary.

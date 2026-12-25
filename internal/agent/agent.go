@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"github.com/docker-secret-operator/dso/internal/audit"
 	"log"
 	"sync"
 	"time"
@@ -29,7 +30,24 @@ type Agent struct {
 	Ready      chan struct{} // Signaled when the agent is listening
 	eventQueue *eventqueue.BoundedEventQueue
 	readyOnce  sync.Once // Ensures Ready channel closes exactly once
+	// deliver replaces this process's own authorized injection when another process owns the audit writer.
+	deliver Deliverer
+	// delivered holds the latest file-delivery result of each container, by "<project>/<service>" then container
+	// ID; deliveryDone is signalled
+	delivered    map[string]map[string]error
+	deliveryDone chan struct{}
+	// expected bounds delivery to the approved replica count of each service; lister replaces Docker in tests.
+	expected map[string]int
+	lister   containerLister
+	// probe counts cache reads in test builds; empty in release builds.
+	probe testProbe
 }
+
+// Deliverer writes one service's file secrets into one container; value returns a secret by its pool hash.
+type Deliverer func(ctx context.Context, project, containerID string, secrets resolver.ServiceSecrets, value func(hash string) (string, bool)) error
+
+// SetDeliverer routes file delivery through d. Call it before Start.
+func (a *Agent) SetDeliverer(d Deliverer) { a.deliver = d }
 
 // NewAgent creates a new Agent daemon.
 func NewAgent(docker *client.Client) *Agent {
@@ -75,8 +93,14 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.eventQueue.Start(ctx)
 	defer a.eventQueue.Stop()
 
-	// Start the container label-watching loop
+	// Start the container label-watching loop. Start does not return while it still runs.
+	mainDone := make(chan struct{})
+	defer func() { <-mainDone }()
+	mainCtx, stopMain := context.WithCancel(ctx)
+	defer stopMain() // runs before the wait above
+	ctx = mainCtx
 	go func() {
+		defer close(mainDone)
 		if err := a.runMainLoop(ctx); err != nil && err != context.Canceled {
 			a.logger.Error("main loop exited with error",
 				zap.Error(err))
@@ -192,7 +216,12 @@ func (a *Agent) handleEvent(ctx context.Context, msg events.Message) {
 		injectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 
-		if err := a.inject(injectCtx, containerID, serviceSecrets); err != nil {
+		err := a.withinScope(injectCtx, project, service)
+		if err == nil {
+			err = a.inject(injectCtx, project, containerID, serviceSecrets)
+		}
+		a.recordDelivery(project, service, containerID, err)
+		if err != nil {
 			log.Printf("❌ [DSO Agent] Failed injection [start] for container %s (%s/%s): %v\n", util.ShortID(containerID), project, service, err)
 			// Clear tracker so a restart (die→start) retries injection
 			a.mu.Lock()
@@ -213,18 +242,45 @@ func (a *Agent) handleEvent(ctx context.Context, msg events.Message) {
 	}
 }
 
-func (a *Agent) inject(ctx context.Context, containerID string, serviceSecrets resolver.ServiceSecrets) error {
-	filesToInject := make(map[string]string)
+// inject delivers one service's file secrets into one container under a single durable delivery
+// authorization naming exactly those secrets and that container. Nothing is read from the cache before the
+// authorization is held. A failed write may have partly happened, so it is recorded as unknown; it is not
+// retried under the same authorization.
+func (a *Agent) inject(ctx context.Context, project, containerID string, serviceSecrets resolver.ServiceSecrets) error {
+	if a.deliver != nil {
+		return a.deliver(ctx, project, containerID, serviceSecrets, a.cachedValue)
+	}
+	defer audit.TrackProducer()()
+	names := make([]string, 0, len(serviceSecrets.FileSecrets))
+	for filePath := range serviceSecrets.FileSecrets {
+		names = append(names, serviceSecrets.FileRefs[filePath]) // an unnamed secret is refused below
+	}
+	ctx, grant, err := audit.BeginDelivery(ctx, audit.DeliverySpec{
+		Actor: "agent", Provider: project, Secrets: names, Destination: containerID})
+	if err != nil {
+		return err
+	}
+	state := audit.RotationNotExecuted
+	defer func() { grant.Finish(state) }()
 
+	filesToInject := make(map[string]string)
 	for filePath, hash := range serviceSecrets.FileSecrets {
-		val, ok := a.cache.Get(hash)
+		val, ok := a.cachedValue(hash)
 		if !ok {
 			return fmt.Errorf("secret missing from cache pool")
 		}
 		filesToInject[filePath] = val
 	}
 
-	return injector.InjectFiles(ctx, a.docker, containerID, filesToInject, serviceSecrets.UID, serviceSecrets.GID)
+	// The agent contract is tmpfs-only delivery (the compose rewrite mounts a tmpfs
+	// at /run/secrets/dso): refuse to write plaintext to a container's writable
+	// layer, which lives on the host disk.
+	state = audit.RotationUnknown
+	if err := injector.InjectFilesWithOptions(ctx, a.docker, containerID, filesToInject, serviceSecrets.UID, serviceSecrets.GID, injector.Options{RequireTmpfs: true}); err != nil {
+		return err
+	}
+	state = audit.RotationCommitted
+	return nil
 }
 
 // runMainLoop watches container label changes and feeds them to the event

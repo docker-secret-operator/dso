@@ -4,10 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -19,7 +19,7 @@ var knownProviders = map[string]bool{
 	"aws": true, "azure": true, "vault": true, "huawei": true,
 }
 
-// ProviderPluginInstaller handles building and installing provider plugins
+// ProviderPluginInstaller verifies installed provider plugins
 type ProviderPluginInstaller struct {
 	logger Logger
 	dryRun bool
@@ -33,7 +33,8 @@ func NewProviderPluginInstaller(logger Logger, dryRun bool) *ProviderPluginInsta
 	}
 }
 
-// InstallProviderPlugins builds and installs the required provider plugins
+// InstallProviderPlugins verifies the required provider plugins are installed
+// and records their hashes. It fails only if an existing manifest disagrees.
 func (ppi *ProviderPluginInstaller) InstallProviderPlugins(ctx context.Context, providers []string) error {
 	if len(providers) == 0 {
 		ppi.logger.Info("No providers to install")
@@ -73,26 +74,24 @@ func (ppi *ProviderPluginInstaller) InstallProviderPlugins(ctx context.Context, 
 	}
 	ppi.logger.Info("Plugin directory ready", "path", pluginDir)
 
-	// Build and install each provider plugin
+	// Verify each provider plugin
 	for _, provider := range providers {
 		if err := ppi.buildAndInstallPlugin(ctx, provider, pluginDir); err != nil {
-			ppi.logger.Warn("Failed to install provider plugin, continuing anyway",
+			ppi.logger.Warn("Provider plugin unavailable, continuing anyway",
 				"provider", provider, "error", err.Error())
 			// Don't fail bootstrap if a single provider plugin fails
 			// User can manually install later
 			continue
 		}
-		ppi.logger.Info("Provider plugin installed", "provider", provider, "path", pluginDir)
+		ppi.logger.Info("Provider plugin present", "provider", provider, "path", pluginDir)
 	}
 
-	// [SEC-2] Regenerate the hash manifest to cover every plugin binary
-	// currently in pluginDir (not just ones built in this run), so
-	// pkg/provider.LoadProvider's now-mandatory hash verification has a
-	// manifest to check against after a normal setup run. Best-effort: a
-	// manifest write failure is logged but does not fail bootstrap, since an
-	// operator can regenerate manually and the alternative (fail loudly here)
-	// would make bootstrap dependent on plugin-directory writability in a
-	// context where it already tolerates individual plugin build failures.
+	// [SEC-2] Record hashes so pkg/provider.LoadProvider can verify them. As
+	// with `system setup`, a recorded hash is never replaced here.
+	if err := checkHashManifest(pluginDir); err != nil {
+		return err
+	}
+	// Best-effort: a write failure does not fail bootstrap.
 	if err := ppi.writeHashManifest(pluginDir); err != nil {
 		ppi.logger.Warn("Failed to write plugin hash manifest, provider plugins will fail hash verification until this is regenerated",
 			"directory", pluginDir, "error", err.Error())
@@ -139,19 +138,50 @@ func (ppi *ProviderPluginInstaller) writeHashManifest(pluginDir string) error {
 	// plugin names and SHA256 hashes of public binary content, so unlike a
 	// credentials file this is not a confidentiality concern; only its write
 	// path (root-owned directory, per SEC-3) matters for integrity.
-	if err := os.WriteFile(manifestPath, []byte(content), 0644); err != nil { // #nosec G306
+	if err := os.WriteFile(manifestPath, []byte(content), 0644); err != nil { // #nosec G306 -- 0644 is intentional: the manifest holds only plugin names and public SHA256 hashes and must be readable by the unprivileged agent; see the comment above
 		return fmt.Errorf("failed to write manifest %s: %w", manifestPath, err)
 	}
 	ppi.logger.Info("Plugin hash manifest written", "path", manifestPath)
 	return nil
 }
 
+// checkHashManifest fails if an existing manifest records a different hash for
+// an installed plugin, or cannot be read.
+func checkHashManifest(pluginDir string) error {
+	manifestPath := filepath.Join(pluginDir, "hashes.txt")
+	content, err := os.ReadFile(manifestPath) // #nosec G304 -- DSO's own plugin directory
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("cannot read plugin hash manifest: %w", err)
+	}
+	for _, line := range strings.Split(string(content), "\n") {
+		name, recorded, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok || !strings.HasPrefix(name, "dso-provider-") || name != filepath.Base(name) {
+			continue
+		}
+		actual, err := hashFile(filepath.Join(pluginDir, name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("cannot verify %s against the manifest: %w", name, err)
+		}
+		if !strings.EqualFold(actual, strings.TrimSpace(recorded)) {
+			return fmt.Errorf("%s differs from the hash in %s; manifest left unchanged. Reinstall from a verified release, then run: sudo docker dso system setup --provider %s --replace-manifest",
+				name, manifestPath, strings.TrimPrefix(name, "dso-provider-"))
+		}
+	}
+	return nil
+}
+
 // hashFile returns the lowercase hex SHA256 of the file at path.
 func hashFile(path string) (string, error) {
-	// #nosec G304 -- path comes from os.ReadDir(pluginDir) filtered to
+	// #nosec G304 G703 -- path comes from os.ReadDir(pluginDir) filtered to
 	// "dso-provider-*" entries (see caller) -- DSO's own plugin directory
 	// listing, not attacker/remote input
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 G703 -- see above
 	if err != nil {
 		return "", err
 	}
@@ -164,8 +194,8 @@ func hashFile(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// buildAndInstallPlugin builds and installs a single provider plugin
-func (ppi *ProviderPluginInstaller) buildAndInstallPlugin(ctx context.Context, provider string, pluginDir string) error {
+// buildAndInstallPlugin checks that a single provider plugin is installed
+func (ppi *ProviderPluginInstaller) buildAndInstallPlugin(_ context.Context, provider string, pluginDir string) error {
 	if !knownProviders[provider] {
 		return fmt.Errorf("unknown provider %q: must be one of aws, azure, vault, huawei", provider)
 	}
@@ -180,60 +210,9 @@ func (ppi *ProviderPluginInstaller) buildAndInstallPlugin(ctx context.Context, p
 		return nil
 	}
 
-	// Map provider name to plugin command directory
-	cmdDir := filepath.Join("cmd", "plugins", fmt.Sprintf("dso-provider-%s", provider))
-
-	// Check if plugin source exists
-	if _, err := os.Stat(cmdDir); err != nil {
-		if os.IsNotExist(err) {
-			ppi.logger.Warn("Provider plugin source not found - running from released binary",
-				"provider", provider,
-				"source_dir", cmdDir)
-			ppi.logger.Warn("To install provider plugins, run:",
-				"command", fmt.Sprintf("sudo docker dso system setup --provider %s", provider))
-			return fmt.Errorf("provider plugin source not found (running from released binary)")
-		}
-		return fmt.Errorf("failed to stat plugin source: %w", err)
-	}
-
-	ppi.logger.Info("Building provider plugin from source", "provider", provider)
-
-	// Build the plugin binary
-	// #nosec G204 -- fixed command ("go build"); pluginBinary/cmdDir are
-	// derived from the operator-supplied --provider flag on a build-from-source
-	// path only reachable when running from source, not a released binary
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", pluginBinary, fmt.Sprintf("./%s", cmdDir))
-	cmd.Stdout = nil
-	cmd.Stderr = nil
-
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("failed to build provider plugin %s: %w", provider, err)
-	}
-
-	// Make it executable
-	// #nosec G302 -- this is a compiled binary that must be executable to be
-	// launched via go-plugin's RPC handshake, not a sensitive data file;
-	// G302's 0600-or-less guidance doesn't apply to intentionally-executable artifacts
-	if err := os.Chmod(pluginBinary, 0755); err != nil {
-		return fmt.Errorf("failed to chmod plugin binary: %w", err)
-	}
-
-	// Validate plugin works (smoke test)
-	// #nosec G204 -- pluginBinary is the file this same function just built
-	// in the line above, not external input
-	testCmd := exec.CommandContext(ctx, pluginBinary, "--version")
-	if err := testCmd.Run(); err != nil {
-		ppi.logger.Warn("Provider plugin smoke test failed, but continuing",
-			"provider", provider,
-			"error", err.Error())
-		// Warn but don't fail - plugin might work despite version command failing
-	}
-
-	ppi.logger.Info("Provider plugin built successfully",
-		"provider", provider,
-		"path", pluginBinary)
-
-	return nil
+	// Bootstrap runs as root: never compile from the working directory (whoever
+	// controls it would control the agent). Plugins come from a release archive.
+	return fmt.Errorf("plugin %s is not installed; install it from the DSO release archive (scripts/install.sh), then run: sudo docker dso system setup --provider %s", pluginBinary, provider)
 }
 
 // GetRequiredProviders returns list of providers to install based on configuration

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -45,6 +46,14 @@ func newImportSummary() *ImportSummary {
 // so the only correct behavior is to keep going and report exactly what
 // happened to each key.
 func applySecrets(v *vault.Vault, plan *MigrationPlan, overwrite bool) *ImportSummary {
+	return applySecretsWith(func(project, key, value string) error {
+		return setLocalVault(context.Background(), v, project, key, value)
+	}, plan, overwrite)
+}
+
+// applySecretsWith imports the selected candidates through one authorized writer: this process's own, or the
+// running agent's.
+func applySecretsWith(set func(project, key, value string) error, plan *MigrationPlan, overwrite bool) *ImportSummary {
 	summary := newImportSummary()
 
 	for _, c := range plan.Candidates {
@@ -65,7 +74,7 @@ func applySecrets(v *vault.Vault, plan *MigrationPlan, overwrite bool) *ImportSu
 			}
 		}
 
-		if err := v.Set(plan.ProjectName, c.Key, value); err != nil {
+		if err := set(plan.ProjectName, c.Key, value); err != nil {
 			summary.Failed[c.Key] = err.Error()
 			continue
 		}

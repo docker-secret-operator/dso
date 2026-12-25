@@ -1,6 +1,6 @@
 # DSO Roadmap
 
-**Last Updated**: 2026-07-29
+**Last Updated**: 2026-11-22
 **Governance**: [GOVERNANCE.md](GOVERNANCE.md) · **Security**: [SECURITY.md](SECURITY.md) · **Contributing**: [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ---
@@ -11,7 +11,7 @@ Docker Compose has no first-class answer to a simple operational question: how d
 
 Kubernetes has External Secrets Operator. Swarm has secrets primitives. Plain `docker compose` — what most small and mid-sized teams actually run in production — has neither, so secrets end up sitting in a `.env` file and rotation means a manual restart.
 
-**DSO closes that gap**: cloud-provider secret management (AWS Secrets Manager, Azure Key Vault, HashiCorp Vault) and zero-downtime, health-checked rotation for any single Docker host — secrets held only in memory, never written to disk.
+**DSO closes that gap**: cloud-provider secret management (AWS Secrets Manager, Azure Key Vault, HashiCorp Vault) and secret injection/rotation for single Docker hosts — secrets held only in memory, never written to disk.
 
 **Long-term vision**: make secret rotation as natural a part of `docker compose up` as networking or volumes are today.
 
@@ -19,9 +19,9 @@ Kubernetes has External Secrets Operator. Swarm has secrets primitives. Plain `d
 
 ## ⭐ Flagship Capability
 
-**Zero-downtime secret rotation, with automatic health verification and rollback.**
+**Secret rotation with automatic health verification and rollback.**
 
-When a secret changes, DSO starts a new container with the updated value, verifies it's healthy, swaps it in, and only then removes the old one — rolling back automatically if the new container fails its health check. Every other capability in DSO exists to support this one.
+When a secret changes, DSO applies the configured rotation strategy (`restart`, `rolling`, or `signal`), verifies health when supported, and rolls back if replacement fails.
 
 ---
 
@@ -29,39 +29,39 @@ When a secret changes, DSO starts a new container with the updated value, verifi
 
 | Need | Traditional Approach | DSO |
 |---|---|---|
-| Docker Compose secret rotation | Manual restart | Automatic, health-checked rotation |
+| Docker Compose secret rotation | Manual restart | Automatic rotation with rollback support |
 | Secret storage | `.env` files on disk | Cloud provider or encrypted local vault, memory-only |
-| Applying a secret update | Redeploy | Zero-downtime rolling swap |
+| Applying a secret update | Redeploy | Automated container update/swap |
 | Orchestration requirement | Kubernetes cluster for secret operators | Single Docker host, no orchestrator required |
 
 ---
 
 ## Current Status
 
-DSO is under active development by a single lead maintainer, with a growing focus on production and security hardening.
+DSO is under active development. Its production qualification gates remain open (see [docs/milestones/deferred-production-qualification.md](docs/milestones/deferred-production-qualification.md)).
 
 ### Available today
 
 - **Local encrypted vault mode** — store and inject secrets from an encrypted local vault, no cloud provider required.
-- **Cloud provider agent mode** — AWS Secrets Manager, Azure Key Vault, HashiCorp Vault, and Huawei Cloud.
-- **Zero-downtime rolling rotation** — blue-green container swap with automatic health verification and rollback on failure.
+- **Cloud provider agent mode** — AWS Secrets Manager, Azure Key Vault, HashiCorp Vault (static token), and Huawei Cloud.
+- **Container rotation** — restart, rolling blue-green (opt-in, requires proxy or non-published ports), and signal strategies with automatic rollback on failure.
 - **Zero-persistence by design** — plaintext secrets are never written to disk; they live only in process memory and `tmpfs`.
-- **Adaptive, event-aware secret change detection** — smart polling combined with Docker event triggers detects changes quickly without hammering provider APIs.
-- **Setup, Doctor & Repair** — a guided setup wizard with automatic rollback on failure, 17+ diagnostic checks, and an automated repair engine.
-- **Signed releases** — every release binary is signed (Sigstore/cosign, keyless).
-- **CLI** — a full command surface (`setup`, `doctor`, `status`, `up`/`down`, `secret`, `apply`, `watch`, and more) with auto-generated, CI-verified reference documentation.
+- **Change detection** — polling interval with backoff and webhook event triggers.
+- **Setup, Doctor & Repair** — a guided setup wizard, diagnostic checks, and an automated repair engine.
+- **CLI** — a full command surface (`setup`, `doctor`, `status`, `rotate`, `recovery`, `config`, and more) with auto-generated reference documentation.
 
 ### In active development
 
-- **Security & supply-chain hardening** — a recent, structured hardening pass closed several issues (log redaction, plugin integrity verification, path-validation safety); this work continues, including moving from advisory to enforced security scanning in CI and publishing a software bill of materials (SBOM) for releases.
-- **Observability** — metrics, structured logging, and tracing for production operators. Not yet available; see Roadmap Phases below.
-- **Provider plugin ecosystem** — the plugin architecture (isolated provider processes) is in place; the contributor-facing experience for adding a new provider is being improved.
+- **Production qualification** — real-Docker integration test suite stabilization, live systemd verification, and release gating.
+- **Security & supply-chain hardening** — signed release artifacts, fail-closed plugin verification, and path validation safety.
+- **Observability** — metrics, structured logging, and tracing.
 
 ### Planned
 
 - Cross-distribution validated testing
-- Webhook / provider-native event support for secret changes
-- Optional web dashboard
+- Provider-native event integration (AWS EventBridge, Azure Event Grid)
+- Web dashboard production readiness
+- Vault AppRole / JWT authentication with token renewal
 
 If a capability isn't listed above as "Available," treat it as not yet ready for production reliance.
 

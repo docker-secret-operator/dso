@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="t">
+<title id="t">DSO monochrome mark</title>
+<path d="M256 52 428 152V372L256 472 84 372V152Z" fill="none" stroke="#12304A" stroke-width="34" stroke-linejoin="round"/>
+<path d="M92 170 160 210M420 170 352 210" fill="none" stroke="#12304A" stroke-width="34" stroke-linecap="round"/>
+<path d="M256 244c-22 0-40 17-40 39 0 14 7 26 18 33l-9 40h62l-9-40c11-7 18-19 18-33 0-22-18-39-40-39Z" fill="#12304A"/>
+<g fill="none" stroke="#12304A" stroke-width="24" stroke-linecap="round"><path d="M177 228A100 100 0 0 1 327 219"/><path d="M335 352A100 100 0 0 1 185 361"/></g>
+<g fill="#12304A" stroke="#12304A" stroke-width="6" stroke-linejoin="round"><path d="M353 252L355 212L314 244Z"/><path d="M159 328L157 368L198 336Z"/></g>
+</svg>

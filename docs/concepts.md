@@ -20,7 +20,7 @@ DSO operates in two distinct modes. The correct mode is auto-detected at runtime
 - Secrets fetched from external providers (HashiCorp Vault, AWS, Azure, Huawei) via plugin binaries.
 - A persistent `dso-agent` daemon runs as a systemd service.
 - Activated by: the presence of `/etc/dso/dso.yaml` or `./dso.yaml`.
-- Requires setup via `sudo docker dso system setup`.
+- Requires provider plugins installed from a release (for example `scripts/install.sh`) and recorded with `sudo docker dso system setup --provider <name>`.
 
 **Mode priority order:**
 
@@ -44,6 +44,8 @@ DSO introduces two URI protocols that you embed directly in your `docker-compose
 **Behavior:** Injects the secret as a file inside a `tmpfs` RAM disk (`/run/secrets/dso/`) inside the container.
 
 **Why use it:** This is the most secure method. The secret never touches disk. It is completely invisible to `docker inspect`. Applications designed for production often read secrets from file paths (e.g., `POSTGRES_PASSWORD_FILE`).
+
+> **Status note (finding N19, open):** this describes the intended design for local-mode `dsofile://`, which source analysis shows is delivered by the exec injector (tmpfs required) into a running container behind a start gate; it is not a verified runtime property. Config-driven `inject.type: file` rotation now uses a gated candidate start plus the same exec injector (no archive endpoint; the destination must be a declared tmpfs and the image needs `/bin/sh`); it is implemented and Docker-free tested but **runtime-unverified** (see [design note](design/n19-managed-delivery.md)). Runtime verification is deferred (no approved isolated Docker environment). See [SECURITY.md](../SECURITY.md).
 
 > ⚠️ `dsofile://` is **only supported in Local Mode**. Cloud Mode uses native provider injection directly.
 
@@ -105,11 +107,11 @@ In Cloud Mode, a persistent `dso-agent` systemd service runs on the host. The CL
 
 ## 5. Provider Plugins (Cloud Mode Only)
 
-Cloud Mode uses binary plugins to fetch secrets from external backends. Plugins are installed by `sudo docker dso system setup` and live in `/usr/local/lib/dso/plugins/`.
+Cloud Mode uses binary plugins to fetch secrets from external backends. Plugins are installed from a release archive (for example by `scripts/install.sh`); `sudo docker dso system setup --provider <name>` verifies them and records their hashes in `hashes.txt` in the plugin directory (`$DSO_PLUGIN_DIR`, default `/usr/local/lib/dso/plugins/`). It does not download or build plugins.
 
 | Plugin | Backend | Status |
 |---|---|---|
-| `dso-provider-vault` | HashiCorp Vault (KV v2) | ✅ Fully implemented |
+| `dso-provider-vault` | HashiCorp Vault (KV v2) | Static token auth only; `https` required for non-loopback hosts |
 | `dso-provider-aws` | AWS Secrets Manager | ✅ Fully implemented |
 | `dso-provider-azure` | Azure Key Vault | ✅ Fully implemented |
 | `dso-provider-huawei` | Huawei Cloud CSMS | ✅ Fully implemented |

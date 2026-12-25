@@ -6,9 +6,13 @@ providers:
     region: ap-southeast-2
     config:
       project_id: YOUR_PROJECT_ID
-      # access_key: ${HUAWEI_ACCESS_KEY}        # Optional - for non-IAM Agency auth
-      # secret_key: ${HUAWEI_SECRET_KEY}        # Optional - for non-IAM Agency auth
-      # security_token: ${HUAWEI_SECURITY_TOKEN}  # Optional - for temporary credentials
+      # Optional AK/SK auth (instead of IAM Agency). Values are literal:
+      # DSO does not expand ${VAR} references inside dso.yaml. When these keys
+      # are omitted the plugin reads HUAWEI_ACCESS_KEY / HUAWEI_SECRET_KEY /
+      # HUAWEI_SECURITY_TOKEN from the agent's environment.
+      # access_key: YOUR_ACCESS_KEY
+      # secret_key: YOUR_SECRET_KEY
+      # security_token: YOUR_SECURITY_TOKEN  # only for temporary credentials
 
 defaults:
   inject:

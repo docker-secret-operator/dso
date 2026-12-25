@@ -3,6 +3,9 @@ package setup
 import (
 	"context"
 	"os"
+	"slices"
+
+	dsoConfig "github.com/docker-secret-operator/dso/pkg/config"
 )
 
 // ProviderChecks covers DSO-DOCTOR-010 through DSO-DOCTOR-011.
@@ -29,9 +32,9 @@ func (pc *ProviderChecks) run(_ context.Context) []DoctorCheck {
 func (pc *ProviderChecks) checkProviderKnown() DoctorCheck {
 	const id = "DSO-DOCTOR-010"
 	const name = "Provider type"
-	const desc = "Secret provider must be one of: local, aws, vault, azure"
+	valid := append([]string{"local"}, dsoConfig.ValidProviderTypes()...)
+	desc := "Secret provider must be one of: " + joinStrings(valid)
 
-	known := map[string]bool{"local": true, "aws": true, "vault": true, "azure": true}
 	p := pc.provider
 	if p == "" {
 		return infoCheck(id, name, desc,
@@ -39,12 +42,12 @@ func (pc *ProviderChecks) checkProviderKnown() DoctorCheck {
 			DoctorCatProvider,
 		)
 	}
-	if !known[p] {
+	if !slices.Contains(valid, p) {
 		return failCheck(id, name, desc,
 			"unknown provider: "+p,
 			"Provider name is not recognised by DSO",
 			DoctorHigh, DoctorCatProvider,
-			"Valid providers: local, aws, vault, azure",
+			"Valid providers: "+joinStrings(valid),
 			"Update the provider field in your DSO config",
 		)
 	}
@@ -76,7 +79,7 @@ func (pc *ProviderChecks) checkCredentials() DoctorCheck {
 	default:
 		return infoCheck(id, name,
 			"Credential check for provider "+pc.provider,
-			"unknown provider — skipping credential check",
+			"no credential check for this provider type",
 			DoctorCatProvider,
 		)
 	}

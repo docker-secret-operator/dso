@@ -26,6 +26,9 @@ secrets:
   # Injection for a Database Service
   - name: "/prod/app/db/credentials"
     provider: aws-prod
+    inject:
+      type: file
+      path: "/run/secrets/db-credentials"  # file injection requires a path
     mappings:
       username: DB_USER
       password: DB_PASS

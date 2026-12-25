@@ -10,5 +10,7 @@ providers:
 secrets:
   - name: my-app-secret
     provider: local
+    inject:
+      type: env   # an injection type is required (env or file)
     mappings:
       SECRET_KEY: APP_SECRET

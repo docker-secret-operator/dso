@@ -2,14 +2,18 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
+	"github.com/docker-secret-operator/dso/internal/audit"
 	"os"
 	"strings"
 
+	"github.com/docker-secret-operator/dso/internal/auditgate"
 	"github.com/docker-secret-operator/dso/pkg/config"
 	"github.com/docker-secret-operator/dso/pkg/vault"
 	"github.com/spf13/cobra"
+	"go.uber.org/zap"
 )
 
 const migratedComposeFilename = "docker-compose.dso.yml"
@@ -96,12 +100,40 @@ func runMigrate(opts migrateOptions) error {
 		return fmt.Errorf("invalid compose file path: %w", err)
 	}
 
+	// OD-D41: with a running agent every vault read and write goes through it. Otherwise this command takes
+	// exclusive ownership of the audit ledger before touching the vault. This runs after the plain filesystem
+	// checks above so a missing .env or compose file is still reported as that specific error.
+	agentClient, err := runningAgent()
+	if err != nil {
+		return err
+	}
+	if agentClient != nil {
+		defer func() { _ = agentClient.Close() }()
+	} else {
+		_, auditTeardown, aerr := startAuditFoundation(zap.NewNop(), auditgate.Config{LedgerPath: localAuditPath()})
+		if aerr != nil {
+			return fmt.Errorf("durable audit ownership is required for vault migration: %w", aerr)
+		}
+		defer auditTeardown()
+	}
+
 	project := opts.projectFlag
 	if project == "" {
 		project = getProjectName(nil)
 	}
 
-	lookup := buildVaultLookup(project)
+	var lookup vaultLookupFunc
+	if agentClient != nil {
+		// A refusing agent (denied peer, restricted mode, unusable vault) ends the command here.
+		if resp, lerr := agentClient.VaultList(project); lerr != nil {
+			return fmt.Errorf("the agent refused the migration; nothing was changed: %w", lerr)
+		} else if resp.Error != "" {
+			return fmt.Errorf("the agent refused the migration; nothing was changed: %s", resp.Error)
+		}
+		lookup = agentVaultLookup(agentClient)
+	} else {
+		lookup = buildVaultLookup(project)
+	}
 
 	plan, err := planMigration(envPath, composePath, project, lookup)
 	if err != nil {
@@ -128,12 +160,16 @@ func runMigrate(opts migrateOptions) error {
 		}
 	}
 
-	v, err := loadOrInitVault()
-	if err != nil {
-		return fmt.Errorf("failed to access vault: %w", err)
+	var summary *ImportSummary
+	if agentClient != nil {
+		summary = applySecretsWith(agentVaultSet(agentClient), plan, opts.overwrite)
+	} else {
+		v, err := loadOrInitVault(project)
+		if err != nil {
+			return fmt.Errorf("failed to access vault: %w", err)
+		}
+		summary = applySecrets(v, plan, opts.overwrite)
 	}
-
-	summary := applySecrets(v, plan, opts.overwrite)
 	printImportSummary(summary)
 
 	successfulKeys := map[string]bool{}
@@ -169,8 +205,11 @@ func runMigrate(opts migrateOptions) error {
 // nil if the vault can't be opened for reading (e.g. not yet initialized).
 // A nil lookup means planMigration simply skips conflict detection --
 // there can be no conflicts against a vault that doesn't exist yet.
-func buildVaultLookup(_ string) vaultLookupFunc {
-	v, err := vault.LoadDefault()
+func buildVaultLookup(project string) vaultLookupFunc {
+	v, err := openLocalVault(context.Background(), "vault:migrate-plan", project, false)
+	if errors.Is(err, audit.ErrSecretNotAuthorized) {
+		return func(string, string, string) (bool, bool, error) { return false, false, err }
+	}
 	if err != nil {
 		return nil
 	}
@@ -187,16 +226,8 @@ func buildVaultLookup(_ string) vaultLookupFunc {
 // is the first time DSO has been used on this machine. This keeps migrate
 // usable as the very first DSO command a new user runs, without requiring
 // a separate manual `docker dso init` step first.
-func loadOrInitVault() (*vault.Vault, error) {
-	v, err := vault.LoadDefault()
-	if err == nil {
-		return v, nil
-	}
-	if initErr := vault.InitDefault(); initErr != nil {
-		return nil, err
-	}
-	fmt.Println("Initialized a new local DSO vault.")
-	return vault.LoadDefault()
+func loadOrInitVault(project string) (*vault.Vault, error) {
+	return openLocalVault(context.Background(), "vault:migrate", project, true)
 }
 
 // printMigrationPreview renders the plan. Never prints a secret value --

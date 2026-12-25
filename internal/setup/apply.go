@@ -34,18 +34,19 @@ func newApplier(emitter *Emitter) *Applier {
 }
 
 // Apply executes the plan in deterministic order:
-// Directories → Files → Permissions → Services → Groups.
+// Groups → Directories → Files → Permissions → Services. Groups come first
+// because later operations chown to them.
 // The first failure aborts execution; rollback is Phase 7.
 func (a *Applier) Apply(ctx context.Context, plan *InstallPlan) (*Transaction, error) {
 	tx := newTransaction(plan.ID)
 	a.emitter.emit(EventTransactionStarted, tx, nil)
 
 	executors := []executor{
+		newGroupExecutor(plan.Groups, a.emitter),
 		newDirectoryExecutor(plan.Directories, a.emitter),
 		newFileExecutor(plan.Files, a.emitter),
 		newPermissionExecutor(plan.Permissions, a.emitter),
 		newServiceExecutor(plan.Services, a.emitter),
-		newGroupExecutor(plan.Groups, a.emitter),
 	}
 
 	for _, exec := range executors {

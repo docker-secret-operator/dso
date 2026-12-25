@@ -110,8 +110,6 @@ The setup engine runs through five stages automatically:
      docker dso status
 ```
 
-> **Tip:** Run `docker dso setup --dry-run` to preview the plan without writing any files.
-
 ### Step 2b — Initialize the Vault
 
 ```bash
@@ -184,9 +182,8 @@ DSO reads your `docker-compose.yml`, resolves all `dso://` and `dsofile://` refe
 # 1. Install
 curl -fsSL https://raw.githubusercontent.com/docker-secret-operator/dso/main/scripts/install.sh | bash
 
-# 2. Run setup (preview first if you like)
-docker dso setup --mode local --dry-run   # see what will happen
-docker dso setup --mode local             # apply it
+# 2. Run setup
+docker dso setup --mode local
 
 # 3. Run doctor to confirm setup is healthy
 docker dso doctor
@@ -223,23 +220,19 @@ docker dso setup
 Or with flags to skip interactive prompts:
 
 ```bash
-# Auto-detect your cloud provider (AWS/Azure/Huawei from instance metadata)
+# Auto-detect your cloud provider (AWS/Azure from instance metadata)
 docker dso setup --auto-detect
 
 # Specify provider directly
 docker dso setup --mode agent --provider aws
 docker dso setup --mode agent --provider azure
 docker dso setup --mode agent --provider vault
-docker dso setup --mode agent --provider huawei
 
-# Add non-root access so your user can run docker dso commands without sudo
-docker dso setup --mode agent --provider aws --enable-nonroot
-
-# Preview the plan without writing anything
-docker dso setup --mode agent --provider aws --dry-run
+# Also add your user (the one running sudo) to the dso group
+sudo docker dso setup --mode agent --provider aws --enable-nonroot
 ```
 
-> **Note:** If you run `docker dso setup` as a non-root user and it detects agent mode is needed, it automatically re-executes itself via `sudo`.
+> **Note:** Agent mode requires root: run `sudo docker dso setup`. An existing `dso.yaml` or a modified `dso-agent.service` is replaced only with `--replace-config` (a backup is kept).
 
 **What the setup engine does (agent mode):**
 
@@ -323,11 +316,9 @@ mode: agent
 providers:
   vault:
     type: vault
-    auth:
-      method: token
-      params:
-        address: https://vault.example.com:8200
-        token: YOUR_VAULT_TOKEN    # or use VAULT_TOKEN env var
+    config:
+      address: https://vault.example.com:8200   # https required for non-loopback hosts
+      token: YOUR_VAULT_TOKEN                   # literal value; DSO does not expand ${VAR} in dso.yaml
 
 secrets:
   - name: database_credentials
@@ -431,13 +422,10 @@ In cloud mode, secrets are injected from the provider — **no `dso://` URIs nee
 # 1. Install (system-wide, with sudo)
 curl -fsSL https://raw.githubusercontent.com/docker-secret-operator/dso/main/scripts/install.sh | sudo bash
 
-# 2. Preview the setup plan before committing
-docker dso setup --dry-run
+# 2. Run setup (auto-detects provider if on cloud VM)
+sudo docker dso setup
 
-# 3. Run setup (auto-detects provider if on cloud VM, else prompts)
-docker dso setup
-
-# 4. Validate the installation
+# 3. Validate the installation
 docker dso doctor
 
 # 5. Edit /etc/dso/dso.yaml to add your secrets
@@ -474,6 +462,26 @@ docker exec <container_name> env | grep DB_PASSWORD
 
 ---
 
+## Optional: Web UI
+
+DSO can also serve an optional browser dashboard alongside its REST API.
+It's **disabled by default** — nothing changes for existing deployments
+until you opt in -- the easy way is `docker dso ui enable` (agent mode), which
+edits the `webui:` section of `dso.yaml` for you, creates the operator login, and
+offers the agent restart. Once enabled, it runs on the same agent/API listener (no
+separate process or port) and stays on loopback; use an SSH tunnel for a remote host.
+`docker dso ui` shows whether it is enabled and serving. Local mode has no dashboard.
+
+The Web UI provides operational and observability views (dashboard,
+secrets metadata, containers, events, audit, drift, integrations) plus
+two supported operational actions: triggering a manual secret rotation
+and sending a test notification. It never exposes secret values.
+
+See [`docs/webui.md`](webui.md) for exact configuration, authentication
+setup, and access instructions.
+
+---
+
 ## All CLI Commands Reference
 
 ### Setup & Initialization
@@ -493,7 +501,7 @@ docker exec <container_name> env | grep DB_PASSWORD
 |---|---|
 | `docker dso secret set myapp/key` | Store a secret (interactive prompt) |
 | `echo "val" \| docker dso secret set myapp/key` | Store a secret from pipe |
-| `docker dso secret get myapp/key` | Retrieve a secret |
+| `docker dso secret get myapp/key --reveal` | Retrieve a secret (plaintext requires `--reveal`) |
 | `docker dso secret list [project]` | List all secrets in a project |
 | `docker dso env import file.env myapp` | Bulk import from `.env` file |
 
@@ -653,3 +661,27 @@ docker dso doctor --level full
 - **[Providers Guide](providers.md)** — AWS, Azure, Vault, Huawei auth details
 - **[Operational Guide](operational-guide.md)** — Day-2 operations, monitoring, backup
 - **[Quick Reference](QUICKREF.md)** — one-page cheat sheet
+
+## Verified installation
+
+`scripts/install.sh` verifies the release signature before installing anything:
+
+1. Install **cosign** from a source you trust (your package manager, or the official sigstore release with its published checksum verified). The installer never downloads a verifier itself.
+2. (Recommended) pin the release: `DSO_VERSION=3.6.0 bash install.sh`.
+3. The installer downloads the archive, `dso-<version>-checksums.txt`, its `.sig` and `.pem`, verifies the manifest signature for the identity `https://github.com/docker-secret-operator/dso/.github/workflows/release.yml@refs/tags/v<version>` issued by `https://token.actions.githubusercontent.com`, and only then compares the archive's SHA-256 with the signed manifest. Any failure aborts and leaves an existing installation untouched.
+
+Releases published without a signature cannot be installed with this script. For a private mirror or air-gapped build signed with your own key, set `DSO_COSIGN_PUBKEY=/path/to/cosign.pub` and publish a cosign bundle as `dso-<version>-checksums.txt.sigstore.json`; there is no option to skip verification. `DSO_RELEASE_BASE` changes only where files are fetched from; authenticity always comes from the signature.
+
+### Release signing and pins
+
+The release workflow (`.github/workflows/release.yml`) installs a pinned cosign (`sigstore/cosign-installer` at a full commit SHA, `cosign-release: v3.1.4`), signs the checksum manifest keylessly as `release.yml@refs/tags/<tag>` of this repository, and publishes detached `.sig` and `.pem` files (GoReleaser requests the legacy detached format explicitly; cosign 3 refuses `--output-signature` otherwise). All release actions are pinned by commit SHA. Release builds are built with no inherited Go flags and every produced binary is checked for the test-only `DSO_FAULT_` fault hook; a build that contains it fails.
+
+> Status: key-mode verification is exercised by the test suite with real cosign. A real keyless GitHub OIDC signature has not yet been produced and verified end to end; do that with a pre-release tag before relying on it (see `docs/audit/21-M0-INSTALLER-TRUST-CHAIN-REVIEW.md`).
+
+### Installation consistency
+
+The installer stages the core binary, the provider plugins and the `dso` symlink under temporary names next to their destinations, then publishes them with atomic renames (providers, core binary, symlink). If any step fails, or the installer receives SIGINT/SIGTERM/SIGHUP, everything already published is rolled back and the previous installation is left byte-identical. A verification failure never touches an existing installation. A SIGKILL or power loss in the few milliseconds between renames cannot be caught: re-run the installer, which is idempotent (leftover `*.dso-stage.*` / `*.dso-bak.*` files next to the targets can be deleted).
+
+### Windows
+
+DSO publishes signed release artifacts for linux and darwin (amd64, arm64) only. `scripts/install.ps1` therefore refuses to install (it no longer builds an unverified copy of the default branch). Use `scripts/install.sh` inside WSL2 or a Linux VM, or the container image.

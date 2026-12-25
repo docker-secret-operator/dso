@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/docker-secret-operator/dso/internal/audit"
 	"github.com/docker-secret-operator/dso/pkg/vault"
 )
 
@@ -24,6 +25,11 @@ func newTestVault(t *testing.T) *vault.Vault {
 	if err != nil {
 		t.Fatalf("vault.LoadDefault: %v", err)
 	}
+
+	// No durable writer is installed: in dsotest builds the per-operation authorization is then bypassed, which
+	// is what these tests of import behaviour rely on. Enforcement is covered by the SecretEnforced tests.
+	audit.SetDurable(nil)
+
 	return v
 }
 

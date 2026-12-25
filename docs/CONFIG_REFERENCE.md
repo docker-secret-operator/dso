@@ -137,16 +137,13 @@ providers:
 providers:
   vault:
     type: vault
-    auth:
-      method: token                      # token, kubernetes, jwt, appRole
-      params:
-        address: https://vault.example.com:8200
-        token: YOUR_VAULT_TOKEN
+    config:
+      address: https://vault.example.com:8200
+      token: YOUR_VAULT_TOKEN            # Static token auth only; AppRole/JWT not yet supported
+      mount: secret                      # KV v2 mount (default: secret)
     retry:
       attempts: 3
       backoff: "1s"
-    config:
-      namespace: admin                   # Vault namespace (optional)
 ```
 
 **Secret Path Format**: `secret/data/myapp/credentials`
@@ -458,11 +455,9 @@ providers:
 
   vault:
     type: vault
-    auth:
-      method: token
-      params:
-        address: https://vault.example.com:8200
-        token: s.1234567890abcdef
+    config:
+      address: https://vault.example.com:8200
+      token: s.1234567890abcdef
 
 secrets:
   - name: db_credentials

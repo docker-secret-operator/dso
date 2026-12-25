@@ -209,9 +209,13 @@ When you run `docker dso up`, the following happens:
 providers:
   dev-vault:
     type: vault
-    address: http://host.docker.internal:8200
-    token: root
-    mount: secret
+    config:
+      # The plugin refuses cleartext http:// to non-loopback hosts (including
+      # host.docker.internal and 172.17.0.1): use https, or
+      # http://127.0.0.1:8200 when the agent runs on the same host as Vault.
+      address: http://127.0.0.1:8200
+      token: root            # literal; DSO does not expand ${VAR} in dso.yaml
+      mount: secret
 
 defaults:
   inject:
@@ -227,8 +231,7 @@ secrets:
 
 ### Linux Users Notice
 > [!WARNING]
-> On some Linux distributions, `host.docker.internal` may not resolve. If you encounter connection errors, edit `dso.yaml` and replace the address with:
-> `address: http://172.17.0.1:8200`
+> The Vault plugin rejects `http://` addresses for non-loopback hosts, so `host.docker.internal` and `172.17.0.1` only work behind `https://`. For a local dev server use `http://127.0.0.1:8200` (the agent runs on the host, not in a container).
 
 ---
 
@@ -268,8 +271,8 @@ DB_PASS=mypassword
 ## 14. Troubleshooting
 
 ### Vault not reachable
-- **Error**: `DSO: Failed to connect to Vault at http://host.docker.internal:8200`
-- **Fix**: Verify the Vault container is running (`docker ps`). For Linux users, try replacing `host.docker.internal` with `172.17.0.1`.
+- **Error**: connection failure, or an error saying the address "uses cleartext http to a non-loopback host".
+- **Fix**: Verify the Vault container is running (`docker ps`). Use `https://` for any non-loopback address, or `http://127.0.0.1:8200` for a local dev server.
 
 ### Secrets not injected
 - **Error**: `DB_USER` is empty inside the container.
@@ -306,6 +309,6 @@ make down
 By integrating **HashiCorp Vault** with **DSO**, you have replaced static, insecure configuration files with a dynamic, identity-based secrets management workflow. 
 
 > [!CAUTION]
-> **Production Reminder**: For production environments, always use a dedicated Vault Service Account (AppRole or Kubernetes Auth) instead of a root token, and ensure Vault is configured with high availability and a secure storage backend.
+> **Production Reminder**: For production environments, use a narrowly scoped Vault token instead of a root token (DSO supports static token auth only; AppRole, JWT and Kubernetes auth are not implemented), and ensure Vault is configured with high availability and a secure storage backend.
 
 ---

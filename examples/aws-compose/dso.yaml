@@ -5,7 +5,8 @@ providers:
   aws-prod:
     type: aws
     region: us-east-2    # Change to your AWS region
-    # credentials_source: iam_role  # Use IAM role (ECS/Lambda); omit for local AWS credentials
+    # Credentials come from the AWS default chain (env vars, shared profile,
+    # or the instance/task IAM role); no credential fields are needed here.
 
 agent:
   cache: true

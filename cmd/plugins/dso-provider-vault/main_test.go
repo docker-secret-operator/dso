@@ -129,3 +129,32 @@ func TestInit_RequiresToken(t *testing.T) {
 		t.Errorf("expected a token-related error, got: %v", err)
 	}
 }
+
+// G013: the Vault client retries 5xx/connection errors twice by default.
+// Retries are owned by the daemon-side wrapper, so Init must disable them.
+func TestInitDisablesSDKRetries(t *testing.T) {
+	p := &VaultProvider{}
+	if err := p.Init(map[string]string{"address": "http://127.0.0.1:8200", "token": "t"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.client.MaxRetries(); got != 0 {
+		t.Fatalf("MaxRetries = %d, want 0", got)
+	}
+}
+
+// A config without a token uses VAULT_TOKEN, so no token needs to be in dso.yaml.
+func TestInit_TokenFromEnvironment(t *testing.T) {
+	cfg := map[string]string{"address": "http://127.0.0.1:1"}
+	t.Setenv("VAULT_TOKEN", "")
+	if err := (&VaultProvider{}).Init(cfg); err == nil {
+		t.Fatal("no token anywhere must fail")
+	}
+	t.Setenv("VAULT_TOKEN", "from-env")
+	p := &VaultProvider{}
+	if err := p.Init(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.client.Token(); got != "from-env" {
+		t.Fatalf("token = %q", got)
+	}
+}

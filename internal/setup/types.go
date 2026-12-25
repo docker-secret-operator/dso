@@ -76,6 +76,9 @@ type FileChange struct {
 	Mode      os.FileMode
 	Owner     string // e.g. "root:dso"
 	Operation string // "create" | "modify"
+	// BackupExisting makes the executor write a timestamped 0600 copy of the existing file
+	// next to it before replacing it. Set only for a modify the operator opted into.
+	BackupExisting bool
 }
 
 // DirectoryChange describes a directory create operation.
@@ -129,6 +132,8 @@ type UserInfo struct {
 	GID      string
 	HomeDir  string
 	IsRoot   bool // true when UID == "0"
+	// InvokingUser is the existing non-root account that ran sudo, if any.
+	InvokingUser string
 }
 
 // DockerInfo contains facts about the Docker installation.
@@ -189,6 +194,10 @@ type ExistingDSOInfo struct {
 	AgentInstalled   bool   // true when the dso binary is found in PATH
 	ServiceInstalled bool   // true when the systemd unit file exists
 	Version          string // version string; empty if undetectable
+	// UserConfigPath is ~/.dso/dso.yaml when it exists, even if a system
+	// config takes precedence in ConfigPath.
+	UserConfigPath string
+	ServiceUnit    []byte // content of the installed unit file, nil if unreadable
 }
 
 // DetectionWarning records a non-fatal problem that occurred during detection.
@@ -352,10 +361,16 @@ type SetupOptions struct {
 	// Advanced exposes extra configuration questions.
 	Advanced bool
 
-	// NonRoot enables non-root access configuration (agent mode only).
+	// NonRoot adds the user who ran sudo to the dso group (agent mode only).
 	NonRoot bool
 	// AutoDetect forces cloud provider auto-detection.
 	AutoDetect bool
+
+	// ReplaceExistingConfig is the explicit opt-in (--replace-config) to replace a DSO
+	// configuration that already exists. Without it setup refuses: the generated file is a
+	// minimal stub and would otherwise silently destroy provider config, secret mappings and
+	// agent.owner_id. With it the existing file is backed up first.
+	ReplaceExistingConfig bool
 
 	// Resume continues a previously interrupted transaction.
 	Resume string
@@ -418,6 +433,7 @@ type TxOperation struct {
 	Status     TransactionStatus // Pending → Running → Completed | Failed
 	Before     interface{}       // OS state snapshot captured before execution (for rollback)
 	After      interface{}       // OS state snapshot captured after success (for verification)
+	BackupPath string            // timestamped copy of a replaced file, when one was taken
 	Reversible bool              // true once the operation completed successfully
 	Error      error             // set on failure; nil on success
 	StartedAt  time.Time

@@ -3,6 +3,7 @@ package proxy
 
 import (
 	"fmt"
+	"maps"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,10 @@ type Backend struct {
 
 	// Addr is the dial address of the upstream: "host:port".
 	Addr string `json:"addr"`
+
+	// Ports maps each host port this backend serves to its container port.
+	// Empty means any port, dialled at Addr. Never mutated once set.
+	Ports map[int]int `json:"ports,omitempty"`
 
 	// Generation labels which deployment version this backend belongs to.
 	// From docker-compose x-dpivot: generation label (informational).
@@ -91,6 +96,24 @@ func (r *Registry) Add(b Backend) error {
 	return nil
 }
 
+// AddPort lets a registered backend also serve hostPort.
+func (r *Registry) AddPort(id string, hostPort, containerPort int) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	b, exists := r.store[id]
+	if !exists {
+		return fmt.Errorf("registry: backend %q not found", id)
+	}
+	if _, dup := b.Ports[hostPort]; dup || len(b.Ports) == 0 {
+		return fmt.Errorf("registry: backend %q is already registered", id)
+	}
+	ports := maps.Clone(b.Ports) // snapshots share the old map
+	ports[hostPort] = containerPort
+	b.Ports = ports
+	return nil
+}
+
 // Remove deregisters a backend by ID.
 func (r *Registry) Remove(id string) error {
 	r.mu.Lock()
@@ -114,6 +137,20 @@ func (r *Registry) SetDraining(id string) error {
 		return fmt.Errorf("registry: backend %q not found", id)
 	}
 	b.Draining = true
+	return nil
+}
+
+// SetActive clears the draining mark of a backend, so the router sends it new connections
+// again. Returns an error if the ID is not found.
+func (r *Registry) SetActive(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	b, exists := r.store[id]
+	if !exists {
+		return fmt.Errorf("registry: backend %q not found", id)
+	}
+	b.Draining = false
 	return nil
 }
 

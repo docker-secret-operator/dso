@@ -28,10 +28,16 @@ The fully supported cloud provider for v3.2. Uses Vault KV v2.
 providers:
   vault-prod:
     type: vault
-    address: "https://vault.example.com:8200"
-    token: "${VAULT_TOKEN}"   # from environment
-    mount: "secret"           # KV v2 mount path (default: secret)
+    config:
+      address: "https://vault.example.com:8200"  # https required for non-loopback hosts
+      token: "s.xxxxxxxxxxxx"   # literal value; static token auth only
+      mount: "secret"           # KV v2 mount path (default: secret)
 ```
+
+> DSO does **not** expand `${VAR}` references in `dso.yaml`; a value such as
+> `${VAULT_TOKEN}` would be sent to Vault literally. Keep the file mode `0600`/`0640`.
+> The Vault plugin accepts only `address`, `token` and `mount`; AppRole, JWT and
+> Kubernetes auth and Vault namespaces are not implemented.
 
 ### Docker Compose Usage (Cloud Mode)
 
@@ -180,7 +186,7 @@ providers:
 1. **Use IAM roles** wherever possible (AWS, Azure, Huawei) — avoid long-lived access keys.
 2. **Least privilege** — DSO credentials should only have read access to the specific secrets needed.
 3. **Environment isolation** — use separate named providers for dev, staging, and production in your `dso.yaml`.
-4. **Token rotation** — use `${VAULT_TOKEN}` environment variable references rather than hardcoding tokens in `dso.yaml`.
+4. **Token handling** — `dso.yaml` is not environment-expanded, so the Vault token must be a literal in the file. Restrict the file to `0600`/`0640` and rotate the token on the Vault side.
 
 ---
 
